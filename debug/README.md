@@ -1,0 +1,47 @@
+# `debug/` — Hardware Bring-Up Probes, Low-Level Helpers & Failure Log
+
+Hardware probes and low-level helpers used to bring up **PMU (`V_MMC`)**, **`SDMMC` (`0xa1a17000`)**, **`IFC DMA` (`0xa1a09000`)**, and **`PSRAM` (`0xA2500000..0xA27FFFFF`)** on the **Motorola Moto A200 2026** (`SC6533G` / `RDA8809`) over `HOST_USB` (`1E04:0900`).
+
+> **Safety:** All scripts here are strictly RAM-only and never write/erase SPI NOR flash or microSD card data. Run with `uv run --with pyusb --with libusb-package python ...`.
+
+---
+
+## Kept Debug Tools & Helpers
+
+| File | Purpose & Verified Result |
+|---|---|
+| `bisect_hw.py` | Shared `PMU` (`ISPI` `0xa1a13000`) read/write stub builders (`build_test_pmu_rd`, `build_test_pmu_wr`) imported by launchers and probes. |
+| `dis16.py` | Lightweight MIPS16e decoder helper used when inspecting BootROM and flash HAL routines. |
+| `probe_sdmmc.py` | Read-only `SDMMC` card-ID & `PMU[0x03]` `V_MMC` sweep probe (`476 B`, `0` hazards). **Verified live:** clearing `PMU[0x03]` bit `6` (`0x0040`) enabled `V_MMC` and returned `CMD8` `ridx=0x8, r7=0x000001AA`. |
+| `probe_sd_mbr.py` | Read-only `SDMMC + IFC DMA` single-sector reader (`932 B`, `0` hazards). **Verified live:** read real `0xAA55` MBR (`P1 LBA=128`, `P2 LBA=2611328`). |
+| `probe_sd_fat32.py` | Read-only `FAT32` path probe (`1,656 B`, `0` hazards) with `SYS_IFC_DISABLE = 0x02` channel release. **Verified live:** `512/512 B` byte-for-byte match of `F:\APPS\SNAKE.BIN`. |
+| `probe_psram_ro.py` | Pure `0x03` read-only `SYS_CTRL` / `EBC` / `MEM_BRIDGE` / `0xA2000000..0xA2100000` snapshot. **Verified live:** proved `0xA2000900..0xA2369820` already holds the retail OS runtime/ISRs out of BootROM. |
+| `probe_psram_heap.py` | Free PSRAM heap (`0xA2500000..0xA27FFFFF`, `3.0 MB`) R/W + direct MIPS32 execute probe. **Verified live:** all offsets `ok=True`, `0xA2500000` returned `0xCAFEBEEF`. |
+
+### Quick Offline Verification
+```powershell
+uv run python debug/probe_sdmmc.py --dry-run
+uv run python debug/probe_sd_mbr.py --dry-run
+uv run python debug/probe_sd_fat32.py --dry-run
+```
+
+---
+
+## Removed Failed Probes & Logged Errors (Do Not Repeat)
+
+These experimental scripts were deleted after diagnosing their exact root causes. Keep these lessons in mind for any future hardware work:
+
+| Removed File | Error / Symptom | Root Cause | Permanent Fix / Lesson |
+|---|---|---|---|
+| `tests/probe_psram.py` | `USBError: [Errno 32] Pipe error` immediately after writing `0xA2010000` (while `0xA2000000` succeeded and persisted `0xA55A1000` across reboot). | `0xA2000900..0xA2369820` still holds the live retail runtime/ISRs out of BootROM (`part1`, `part2`, `lz1`–`lz3`). Overwriting `0xA2010000` corrupted active code and reset USB. | **Never write to `0xA2000900..0xA2369820` from BootROM.** Use the verified free **`3.0 MB` heap at `0xA2500000..0xA27FFFFF`** (`debug/probe_psram_heap.py`). |
+| `tests/probe_psram_init.py` | `USBError: [Errno 32] Pipe error` during probe execution. | Unnecessarily called `FUN_81c03240` (PLL/clock init) and then wrote to `0xA2010000` (active retail runtime). | Full `8 MB` PSRAM (`0xA2000000..0xA27FFFFF`) is **already enabled and clocked** by BootROM (`SYS_CLK_CFG=0x43`, `EBC_CS1=0x100A2206 / 0x00300015`). No extra init is needed. |
+| `tests/probe_psram_step.py` | `USBError: [Errno 32] Pipe error` at `0xA2001000`/`0xA2004000` (Stage B/D) and inside `FUN_88000400(0x88000ad0)` (Stage C). | `0xA2001000` sits inside retail `part1` (`0xA2000900..0xA20026F0`), and `FUN_88000400`'s `CRE`/`BCR` callback (`0x81c032e8`) polled `0xA210E21E`. Also caught an earlier overlap where `s_ebc` (`140 B` at `0xa1c00840`) overlapped `s_ex` (`0xa1c008c0`). | Read-only snapshot (`debug/probe_psram_ro.py`) cleanly identified the occupied range without crashing. Always verify stub end offsets never overlap. |
+
+### Earlier SDMMC Bring-Up Errors (Already Fixed in Kept Scripts)
+
+| Error / Symptom | Root Cause | Fix Applied |
+|---|---|---|
+| `CMD8` returned `ridx=0x0, r7=0x00000000` | `V_MMC` power rail is OFF in BootROM (`PMU[0x03]` bit `6` = `1`). | Clear `PMU[0x03]` bit `6` (`~0x0040`) before SDMMC commands. |
+| `ifc_ch = 0x0F`, `ifc_tc_after = 0x0F`, zeroed buffer | `read_sec` never released hardware IFC DMA channels (`0..6`), exhausting all 7 channels after ~7 reads. | Always write `0x02` (`SYS_IFC_DISABLE`) to `ch_base + 0x00` after every sector read (and power-cycle once if channels were already leaked). |
+| `data_lba` pointed to `FAT0` (`f8ffff0f...`) | In early `probe_sd_fat32.py`, `nfats` was stored in `$t3`, which helper `rd_u32` clobbered to `0`. | Keep `nfats` in callee-saved register `$s3`/`$s6` across `rd_u32`. |
+| `sd_boot_snake.py` raw `sltu` / `0x01AC0000` typo (caught in review) | Early `sd_explorer_live.py` OR'd `0x01AC0000` with register fields in `delay_ms` and used a dict instead of `LCD_INIT_TABLES["gc9109"]["seq"]`. | Replaced with `sltu()` / `srlv()` helpers from `ram_game.py` and verified GOUDA offsets (`0x90`, `0x8c`, `0x04`). |

@@ -1,0 +1,17 @@
+# Python bytecode & cache
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Raw firmware dump & local checksums (kept private; may contain NV / personal data)
+moto_a200_2026_flash_4mb.bin
+*.bin
+*.sha256
+!apps/sd_card/exports/SNAKE.BIN
+
+# Local SD card test images
+*.img
+
+# OS / editor artifacts
+.DS_Store
+Thumbs.db
