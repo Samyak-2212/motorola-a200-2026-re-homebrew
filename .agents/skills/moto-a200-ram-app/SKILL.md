@@ -1,10 +1,10 @@
 ---
 name: moto-a200-ram-app
 description: >-
-  Build, verify, upload, and run volatile RAM-only apps and games on the
-  Motorola Moto A200 2026 (SC6533G / RDA8809 Coolsand MIPS) over HOST_USB
-  (1E04:0900). Use this skill whenever creating, debugging, or launching a
-  standalone SRAM app, LCD demo, or hardware tool for the Moto A200.
+  Build, verify, upload, and run volatile RAM-only and SD-card MIPS32 apps and
+  games on the Motorola Moto A200 2026 (SC6533G / RDA8809 Coolsand MIPS) over
+  HOST_USB (1E04:0900) or Boot Menu v5. Use whenever creating, debugging, or
+  launching a standalone app, game, LCD demo, save helper, or hardware tool.
 ---
 
 # Moto A200 2026 — RAM-Only App Workflow
@@ -12,7 +12,7 @@ description: >-
 Reference docs (read when exact register dumps or prior failure details are needed):
 - [docs/ram_execution_and_lcd.md](../../../docs/ram_execution_and_lcd.md)
 - [apps/README.md](../../../apps/README.md) & [debug/README.md](../../../debug/README.md)
-- Working reference implementations: [apps/boot_menu/psram_boot_menu.py](../../../apps/boot_menu/psram_boot_menu.py), [apps/games/neon_snake/neon_snake_live.py](../../../apps/games/neon_snake/neon_snake_live.py), and [apps/games/neon_snake/test_gameplay_step.py](../../../apps/games/neon_snake/test_gameplay_step.py)
+- Working reference implementations: [apps/boot_menu/psram_boot_menu.py](../../../apps/boot_menu/psram_boot_menu.py), [apps/games/neon_snake/snake_save_export.py](../../../apps/games/neon_snake/snake_save_export.py), [apps/games/neon_snake/neon_snake_live.py](../../../apps/games/neon_snake/neon_snake_live.py), [apps/games/neon_snake/test_gameplay_step.py](../../../apps/games/neon_snake/test_gameplay_step.py), and [apps/sd_card/init_saves.py](../../../apps/sd_card/init_saves.py)
 
 ## 1. Environment & Safety Invariants
 - Always run Python via `uv run --with pyusb --with libusb-package python ...` (never bare `pip install`).
@@ -41,7 +41,7 @@ Reference docs (read when exact register dumps or prior failure details are need
    - For fast full-screen LCD updates (`7 ms` / `142.8 FPS` ceiling — **`17.6×` faster** than software SPI!), use **hardware `GOUDA` `OvlLayer0` DMA blit** (`0xa1a21000`): disable `VidLayer` (`+0x1c=0`), `OvlLayer1` (`+0x54=0`), `OvlLayer2` (`+0x68=0`); set `OvlLayer0` `+0x40=0x80000200` (`stride=128` **pixels**, `fmt=0` `RGB565` **LE**), `+0x44=0`, `+0x48=(159<<16)|127`, `+0x4c=0x0FF00000`, `+0x50=fb_addr`, `+0x90=0x00040101` (`div=2`; `div=1` stalls GC9109!), send `0x2A/0x2B/0x2C`, set `+0x10=0`, `+0x14=(159<<16)|127`, `+0x7c=0x60`, `+0x0c=0`, `+0x84=0`, write `+0x00=1`, and poll `(+0x04 & 0x11) == 0`.
    - **Performance tip (`6.6×` faster CPU!):** For large PSRAM apps, put a `64 B` trampoline at `0xA2520000` to copy hot MIPS32 code (`<= 6 KB`) into **zero-wait-state internal SRAM (`0xA1C00800..0xA1C01FFF`)** and pair with **async double-buffered `OvlLayer0`** (`FB0=0xA2540000`, `FB1=0xA2550000`). Verified live in `RAY3D v6`: `R=9 ms`, `B=0 ms` wait (**`111 FPS`** textured 3D raycaster!).
    - **Watch register clobbers:** Never assume `$s6 == 0xa1a21000` inside helpers called from SD/app loaders (`restore_gouda` / `present_fb` should reload `0xa1a21000` explicitly).
-   - Verified keypad masks (`0xa1a05000` `KP_L` / `0xa1a05004` `KP_H`): `UP = KP_H & 0x000a`, `RIGHT = KP_L & 0x04001008`, `DOWN = KP_L & 0x000a0000`, `LEFT = KP_L & 0x01000800`, `OK/5 = KP_L & 0x0a000001`, `*+# = (KP_L & 0x0500) == 0x0500`.
+   - Verified keypad masks (`0xa1a05000` `KP_L` / `0xa1a05004` `KP_H`): `UP = KP_H & 0x000a`, `RIGHT = KP_L & 0x04001008`, `DOWN = KP_L & 0x000a0000`, `LEFT = KP_L & 0x01000800`, **`LSK (top-left) = KP_L & 0x00000001`**, **`RSK (top-right) = KP_L & 0x00000004`**, **`OK/5 = KP_L & 0x0a000000`** (must NOT include bit `0`!), `*+# = (KP_L & 0x0500) == 0x0500`.
    - OSTimer (`0xa1a02014`) ticks at `16,384 Hz` (`16` ticks ≈ `1 ms`).
 
 ## 3. Fast `HOST_USB` Launch Procedure (`~1 s` Capture Window)
@@ -57,3 +57,20 @@ Reference docs (read when exact register dumps or prior failure details are need
 2. Run a MIPS-I load-use hazard scan **stopping at the start of embedded data** (e.g., `b"\x00\xFE\x00\xEF"` for `GC9109` init data) and assert `hazards == 0`.
 3. Provide a `--dry-run` flag and run it via `uv` before asking the user to enter Download Mode.
 4. Remember `delay_ms` clobber lesson: keep delay loop temporaries (`$t2`–`$t5`) disjoint from caller temporaries (`$t0`–`$t1`, `$s0`–`$s1`).
+
+## 5. SD-Card Apps, Menus & Persistent Saves
+1. **PSRAM vs. SRAM placement:**
+   - Apps `<= 4 KB` are loaded by Boot Menu v5 to `0xa1c00800`; apps `> 4 KB` load to `0xA2520000` (up to `2.875 MB`, never touching `0xA2510000..0xA251FFFF` Boot Menu buffers/FB).
+   - Run full games/menus directly from PSRAM (`0xA2521000+`, e.g., `NEON SNAKE`) when SRAM is tight; reserve `0xA1C00800..0xA1C01FFF` (`6 KB`) for hot inner loops where CPU speed matters (e.g., `NEON MAZE` 111 FPS).
+   - Keep `save_io` / state / 512 B sector buffers at `0xA2560000..0xA25607FF` (or above code end).
+2. **Returning cleanly to SD Boot Menu v5:**
+   - Boot Menu v5 launches apps with `jalr $s6` (not `jr $s6`), then runs `restore_gouda`, reloads `NAV_ST` (`0xA2510700`), re-enables keypad scan, and debounces `250 ms`. Exit apps cleanly with `jr $ra` (restoring `$s0..$s7`, `$ra`, and `SYS_IRQ`) to return straight to `P2:APPS/`.
+3. **Responsive menu & soft-key conventions:**
+   - **Never** redraw full SW-SPI bordered boxes on every D-pad press (causes ~600 ms blind time and dropped keys). Use a minimal `5×7` cursor bar (~0.2 ms erase/draw) with **wait-for-release (`wait_rel`)** debounce, or draw to a PSRAM framebuffer + `7 ms` `OvlLayer0` DMA blit.
+   - **Soft-key bar** (`y=144..159`, left label): **`LSK` (`0x0001`)** = `EXIT` (to Boot Menu v5) on the Title screen and `BACK` on sub-screens / in-game; **`RSK` (`0x0004`)** = in-game `PAUSE` only (ignored on menus).
+   - Keep Title screens uncluttered (e.g., `PLAY`, `MENU`, `HI SCORE`, `MORE`); remember user preferences (mode/difficulty) in the `.SAV` sector.
+   - Verify UI text against `FONT_ORDER` (`" 0123456789ABCDEFGHIKLMNOPRSTUVWXY:/-+*#!"`) — `<`, `>`, `Q`, `Z`, `J` are **not** included.
+4. **Preallocated `MOTO_SAV` persistence (`P1:/SAVES/*.SAV`, `512 B`):**
+   - Preallocate files in Windows (`apps/sd_card/init_saves.py`) so bare-metal MIPS only overwrites **one data sector** via `CMD24` (never touches MBR/FAT32/directories).
+   - Layout: `0x00` `"MOTO_SAV"`, `0x08` version, `0x0C` best, `0x10` last, `0x14` games/wins, `0x18` FNV-1a checksum (`[0..23]`), `0x20..0x7F` human-readable ASCII summary, `0x80..0x97` optional multi-slot `u32[]` scores, `0x98`/`0x9C` remembered prefs (`diff` stored as `diff+1` so `0` = unset).
+   - Always check `MOTO_SAV` magic before writing, wait `30 ms` for flash commit before `CMD17` readback verify, and preserve existing user `.SAV` files during deployment.
