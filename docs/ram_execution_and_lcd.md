@@ -46,7 +46,20 @@ Hardware behavior, BootROM protocol details, and bare-metal SRAM bring-up findin
 | **OSTimer (`0xa1a02014`)** | `16,384 Hz` | Free-running 32-bit tick counter (`16` ticks ≈ `1 ms`, `49,152` ticks = `3.0 s`). |
 | **Watchdog (`0xa1a02008` / `0x0c`)** | `WD_Ctrl` / `WD_Load` | BootROM leaves `WD_Ctrl = 0x08` (`bit 3` enabled) and `WD_Load = 0x002d0000` (`~29–30 s`). Flash HAL `hal_TimWatchDogStop` (`0x88019bbc`) stops WDT by writing `0x10` to `0xa1a02008`. |
 | **SYS_IRQ (`0xa1a01000`)** | `MASK_SET`/`CLR`/`SC` | Reading `SYS_IRQ_SC` (`0xa1a01014`) atomically enters critical section; writing `0xFFFFFFFF` to `SYS_IRQ_MASK_CLEAR` (`0xa1a0100c`) masks all peripheral IRQs so background ISRs cannot redraw the charging indicator. Save/restore `0x1008` & `0x1014` on exit. |
-| **Keypad (`0xa1a05000` / `0x04`)** | `KP_L` / `KP_H` | Verified masks: `UP = KP_H & 0x000a` (`2`/`Up`), `RIGHT = KP_L & 0x04001008` (`6`/`Right`), `DOWN = KP_L & 0x000a0000` (`8`/`Down`), `LEFT = KP_L & 0x01000800` (`4`/`Left`), `LSK (left topmost) = KP_L & 0x00000001`, `RSK (right topmost) = KP_L & 0x00000004`, `OK/5 = KP_L & 0x0a000000` (separate from `LSK`/`RSK`!), `*+# = (KP_L & 0x0500) == 0x0500`. |
+| **Keypad (`0xa1a05000` / `0x04` / `0x08`)** | `KP_L` / `KP_H` / `KP_STATUS` | Full verified 5×4 matrix + power key (below). Legacy combined masks: `UP = KP_H & 0x000a`, `RIGHT = KP_L & 0x04001008`, `DOWN = KP_L & 0x000a0000`, `LEFT = KP_L & 0x01000800`, `OK/5 = KP_L & 0x0a000000`, `*+# = (KP_L & 0x0500) == 0x0500`. |
+
+### Complete Verified Keypad Matrix (`KP_DATA_L` / `KP_DATA_H` / `KP_STATUS`)
+
+| Register / Bits | Col 0 (`0x01`) | Col 1 (`0x02`) | Col 2 (`0x04`) | Col 3 (`0x08`) |
+|---|---|---|---|---|
+| `KP_DATA_L` (`0xa1a05000`) `[7:0]` | **`LSK`** (`0x00000001`) | **`CALL`** (`0x00000002`) | **`RSK`** (`0x00000004`) | **`RIGHT`** (`0x00000008`) |
+| `KP_DATA_L` (`0xa1a05000`) `[15:8]` | **`*`** (`0x00000100`) | **`0`** (`0x00000200`) | **`#`** (`0x00000400`) | **`LEFT`** (`0x00000800`) |
+| `KP_DATA_L` (`0xa1a05000`) `[23:16]` | **`7`** (`0x00010000`) | **`8`** (`0x00020000`) | **`9`** (`0x00040000`) | **`DOWN`** (`0x00080000`) |
+| `KP_DATA_L` (`0xa1a05000`) `[31:24]` | **`4`** (`0x01000000`) | **`5`** (`0x02000000`) | **`6`** (`0x04000000`) | **`OK`** (`0x08000000`) |
+| `KP_DATA_H` (`0xa1a05004`) `[7:0]` | **`1`** (`0x00000001`) | **`2`** (`0x00000002`) | **`3`** (`0x00000004`) | **`UP`** (`0x00000008`) |
+| `KP_STATUS` (`0xa1a05008`) `[31]` | — | — | — | **`END / POWER`** (`0x80000000`) |
+
+> Note: Low bits of `KP_STATUS` (`0x01`–`0x08`) pulse transiently during column scanning; only bit 31 (`0x80000000`, matching `hal_KeyOnOffStateGet`) is the dedicated **End Call / Power** key.
 
 ---
 

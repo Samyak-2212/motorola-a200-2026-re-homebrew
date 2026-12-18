@@ -63,8 +63,8 @@ Hardware, Windows 10/11 USB enumeration, and firmware dump findings observed on 
 | Path | Description |
 |---|---|
 | [`dump_firmware.py`](dump_firmware.py) | Read-only SPI NOR flash dumper (`0x88000000`–`0x883FFFFF`) over `HOST_USB` (`1E04:0900`). |
-| [`apps/`](apps/README.md) | Verified RAM-only **Universal PSRAM Boot Menu v5** (`boot_menu/psram_boot_menu.py`), standalone SD bootloader (`sd_boot_snake.py`), app exporter (`export_app.py`), **`NEON MAZE` 3D Raycaster (`games/ray3d/`)**, **`NEON SNAKE` (`games/neon_snake/`)**, **`PSDIAG` 60 KB self-check (`tools/psram_diag/`)**, and dual-partition SD tools & exports (`sd_card/`). |
-| [`debug/`](debug/README.md) | Hardware bring-up probes (`SDMMC`/`V_MMC`, `IFC DMA` MBR, `FAT32`, `CMD24` write, `PSRAM` heap/exec, `GOUDA` SPI/DMA speed, `LSK`/`RSK` keypad bitmasks), shared `PMU` & `MIPS16e` helpers, and **complete failure log**. |
+| [`apps/`](apps/README.md) | Verified RAM-only **Universal PSRAM Boot Menu v5** (`boot_menu/psram_boot_menu.py`), standalone SD bootloader (`sd_boot_snake.py`), app exporter (`export_app.py`), **`NEON MAZE` 3D Raycaster (`games/ray3d/`)**, **`NEON SNAKE` (`games/neon_snake/`)**, **`PSDIAG` 60 KB self-check (`tools/psram_diag/`)**, **`KEYTEST` 21-key simulated keypad checker (`tools/key_check/`)**, and dual-partition SD tools & exports (`sd_card/`). |
+| [`debug/`](debug/README.md) | Hardware bring-up probes (`SDMMC`/`V_MMC`, `IFC DMA` MBR, `FAT32`, `CMD24` write, `PSRAM` heap/exec, `GOUDA` SPI/DMA speed, full 21-key `KP_DATA_L`/`KP_DATA_H`/`KP_STATUS` keypad bitmask probe), shared `PMU` & `MIPS16e` helpers, and **complete failure log**. |
 | [`tests/`](tests/README.md) | Offline firmware verification (`verify_boot_unpack.c`) and Ghidra organization helper (`build_src_recon.py`). |
 | [`src/`](src/README.md) & [`include/`](include/) | Reconstructed clean C source tree (`boot/`, `hal/`, `rtos/`, `fs/`, `media/`, `conn/`, `gsm/`, `mmi/`) and [`Makefile`](Makefile). |
 | [`src_recon/`](src_recon/README.md) | Headless Ghidra 12.2 pseudo-C decompilation (`2,841` functions across `17` modules). |

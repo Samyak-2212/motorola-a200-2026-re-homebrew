@@ -78,21 +78,22 @@ def main() -> int:
     print(f"Connected! Press & hold the target button(s) for {args.capture_s}s...", flush=True)
     seen = set()
     deadline = time.time() + args.capture_s
-    last = (0, 0)
+    last = (0, 0, 0)
     while time.time() < deadline:
         kp_l = read32(0xA1A05000)
         kp_h = read32(0xA1A05004)
-        cur = (kp_l, kp_h)
+        kp_s = read32(0xA1A05008)
+        cur = (kp_l, kp_h, kp_s)
         if cur != last:
-            print(f"  KP_DATA_L=0x{kp_l:08X}  KP_DATA_H=0x{kp_h:08X}", flush=True)
+            print(f"  KP_DATA_L=0x{kp_l:08X}  KP_DATA_H=0x{kp_h:08X}  KP_STATUS=0x{kp_s:08X}", flush=True)
             last = cur
-        if kp_l or kp_h:
+        if kp_l or kp_h or (kp_s & 0x80000000):
             seen.add(cur)
         time.sleep(0.03)
 
     print(f"Done. Unique non-zero states seen: {len(seen)}", flush=True)
-    for l_val, h_val in sorted(seen):
-        print(f"  SEEN: KP_L=0x{l_val:08X}  KP_H=0x{h_val:08X}", flush=True)
+    for l_val, h_val, s_val in sorted(seen):
+        print(f"  SEEN: KP_L=0x{l_val:08X}  KP_H=0x{h_val:08X}  KP_STATUS=0x{s_val:08X}", flush=True)
     return 0
 
 

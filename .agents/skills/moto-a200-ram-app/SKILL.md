@@ -41,7 +41,14 @@ Reference docs (read when exact register dumps or prior failure details are need
    - For fast full-screen LCD updates (`7 ms` / `142.8 FPS` ceiling — **`17.6×` faster** than software SPI!), use **hardware `GOUDA` `OvlLayer0` DMA blit** (`0xa1a21000`): disable `VidLayer` (`+0x1c=0`), `OvlLayer1` (`+0x54=0`), `OvlLayer2` (`+0x68=0`); set `OvlLayer0` `+0x40=0x80000200` (`stride=128` **pixels**, `fmt=0` `RGB565` **LE**), `+0x44=0`, `+0x48=(159<<16)|127`, `+0x4c=0x0FF00000`, `+0x50=fb_addr`, `+0x90=0x00040101` (`div=2`; `div=1` stalls GC9109!), send `0x2A/0x2B/0x2C`, set `+0x10=0`, `+0x14=(159<<16)|127`, `+0x7c=0x60`, `+0x0c=0`, `+0x84=0`, write `+0x00=1`, and poll `(+0x04 & 0x11) == 0`.
    - **Performance tip (`6.6×` faster CPU!):** For large PSRAM apps, put a `64 B` trampoline at `0xA2520000` to copy hot MIPS32 code (`<= 6 KB`) into **zero-wait-state internal SRAM (`0xA1C00800..0xA1C01FFF`)** and pair with **async double-buffered `OvlLayer0`** (`FB0=0xA2540000`, `FB1=0xA2550000`). Verified live in `RAY3D v6`: `R=9 ms`, `B=0 ms` wait (**`111 FPS`** textured 3D raycaster!).
    - **Watch register clobbers:** Never assume `$s6 == 0xa1a21000` inside helpers called from SD/app loaders (`restore_gouda` / `present_fb` should reload `0xa1a21000` explicitly).
-   - Verified keypad masks (`0xa1a05000` `KP_L` / `0xa1a05004` `KP_H`): `UP = KP_H & 0x000a`, `RIGHT = KP_L & 0x04001008`, `DOWN = KP_L & 0x000a0000`, `LEFT = KP_L & 0x01000800`, **`LSK (top-left) = KP_L & 0x00000001`**, **`RSK (top-right) = KP_L & 0x00000004`**, **`OK/5 = KP_L & 0x0a000000`** (must NOT include bit `0`!), `*+# = (KP_L & 0x0500) == 0x0500`.
+   - Verified keypad matrix (`0xa1a05000` `KP_L`, `0xa1a05004` `KP_H`, `0xa1a05008` `KP_STATUS`):
+     - `KP_L[7:0]`: `LSK=0x00000001`, `CALL=0x00000002`, `RSK=0x00000004`, `RIGHT=0x00000008`
+     - `KP_L[15:8]`: `*=0x00000100`, `0=0x00000200`, `#=0x00000400`, `LEFT=0x00000800`
+     - `KP_L[23:16]`: `7=0x00010000`, `8=0x00020000`, `9=0x00040000`, `DOWN=0x00080000`
+     - `KP_L[31:24]`: `4=0x01000000`, `5=0x02000000`, `6=0x04000000`, `OK=0x08000000` *(must NOT include bit `0`!)*
+     - `KP_H[7:0]`: `1=0x00000001`, `2=0x00000002`, `3=0x00000004`, `UP=0x00000008`
+     - `KP_STATUS[31]`: `END/POWER=0x80000000` *(low bits `0x01..0x08` are transient scan status; ignore them)*
+     - Combined game shortcuts: `UP=KP_H&0x000a`, `RIGHT=KP_L&0x04001008`, `DOWN=KP_L&0x000a0000`, `LEFT=KP_L&0x01000800`, `OK/5=KP_L&0x0a000000`, `*+#=(KP_L&0x0500)==0x0500`.
    - OSTimer (`0xa1a02014`) ticks at `16,384 Hz` (`16` ticks ≈ `1 ms`).
 
 ## 3. Fast `HOST_USB` Launch Procedure (`~1 s` Capture Window)

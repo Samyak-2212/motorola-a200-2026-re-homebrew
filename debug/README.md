@@ -19,7 +19,7 @@ Hardware probes and low-level helpers used to bring up **PMU (`V_MMC`)**, **`SDM
 | `probe_psram_ro.py` | Pure `0x03` read-only `SYS_CTRL` / `EBC` / `MEM_BRIDGE` / `0xA2000000..0xA2100000` snapshot. **Verified live:** proved `0xA2000900..0xA2369820` already holds the retail OS runtime/ISRs out of BootROM. |
 | `probe_psram_heap.py` | Free PSRAM heap (`0xA2500000..0xA27FFFFF`, `3.0 MB`) R/W + direct MIPS32 execute probe. **Verified live:** all offsets `ok=True`, `0xA2500000` returned `0xCAFEBEEF`. |
 | `probe_gouda_speed.py` | Standalone `GOUDA` SPI clock divider (`div=10, 5, 3, 2, 1`) and `OvlLayer0` hardware DMA blit benchmark (`1,860 B`, `0` hazards; dry-run verified; live numbers confirmed via `RAY3D` v1–v6). |
-| `probe_key_lsk.py` | Read-only keypad matrix (`0xa1a05000`/`0x04`) bitmask capture probe over `HOST_USB`. **Verified live:** **`LSK` (top-left) = `KP_L & 0x00000001`**, **`RSK` (top-right) = `KP_L & 0x00000004`**. |
+| `probe_key_lsk.py` | Read-only keypad matrix (`0xa1a05000`/`0x04`/`0x08`) bitmask capture probe over `HOST_USB`. **Verified live:** mapped all **21 physical keys** (`LSK=0x0001`, `CALL=0x0002`, `RSK=0x0004`, `END/POWER=KP_STATUS&0x80000000`, D-pad, `0`–`9`, `*`, `#`; see [docs/ram_execution_and_lcd.md](../docs/ram_execution_and_lcd.md)). |
 
 ### Quick Offline Verification
 ```powershell

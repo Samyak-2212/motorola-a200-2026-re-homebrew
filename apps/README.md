@@ -21,6 +21,8 @@ apps/
 │   └── ray3d/
 │       └── ray3d.py           # NEON MAZE 3D Raycaster v8 (111 FPS engine, 8 orbs, exit & RAY3D.SAV!)
 ├── tools/
+│   ├── key_check/
+│   │   └── key_check.py       # KEYTEST 21-key simulated keypad checker (3,536 B, SRAM, 7ms DMA blit)
 │   └── psram_diag/
 │       └── psram_diag.py      # 60 KB (15-cluster) PSRAM diagnostics, splash & CRC self-check
 └── sd_card/
@@ -29,6 +31,8 @@ apps/
     ├── sd_partitioner.py      # Offline MBR + FAT16/FAT32 image builder & verifier
     └── exports/
         ├── saves/             # Preallocated RAY3D.SAV & SNAKE.SAV templates (512 B each)
+        ├── KEYTEST.BIN        # Ready-to-copy 3,536 B 21-key keypad checker (gitignored)
+        ├── KEYTEST.CFG        # Companion metadata manifest (CRC-32, load addr)
         ├── PSDIAG.BIN         # Ready-to-copy 61,440 B PSRAM diagnostic app (gitignored)
         ├── PSDIAG.CFG         # Companion metadata manifest (CRC-32, clusters, load addr)
         ├── RAY3D.BIN          # Ready-to-copy 37,124 B textured 3D raycaster (gitignored)
@@ -64,6 +68,7 @@ uv run --with pyusb --with libusb-package python apps/games/neon_snake/neon_snak
 ### 3. Export Apps to the `MOTO_APPS` microSD Partition (`F:\APPS\`)
 ```powershell
 uv run python apps/games/neon_snake/snake_save_export.py --out-dir apps/sd_card/exports --copy-to F:\APPS
+uv run python apps/tools/key_check/key_check.py --export --copy-to F:\APPS
 uv run python apps/tools/psram_diag/psram_diag.py --out-dir apps/sd_card/exports --copy-to F:\APPS
 uv run python apps/games/ray3d/ray3d.py --out-dir apps/sd_card/exports --copy-to F:\APPS
 ```
