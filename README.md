@@ -63,8 +63,8 @@ Hardware, Windows 10/11 USB enumeration, and firmware dump findings observed on 
 | Path | Description |
 |---|---|
 | [`dump_firmware.py`](dump_firmware.py) | Read-only SPI NOR flash dumper (`0x88000000`–`0x883FFFFF`) over `HOST_USB` (`1E04:0900`). |
-| [`apps/`](apps/README.md) | Verified RAM-only **Universal PSRAM Boot Menu v4** (`boot_menu/psram_boot_menu.py`), standalone SD bootloader (`sd_boot_snake.py`), app exporter (`export_app.py`), **Neon Snake** (`games/neon_snake/`), and dual-partition SD tools & exports (`sd_card/`). |
-| [`debug/`](debug/README.md) | Hardware bring-up probes (`SDMMC`/`V_MMC`, `IFC DMA` MBR & `FAT32`, `PSRAM` heap/exec), shared `PMU` & `MIPS16e` helpers, and **complete failure log**. |
+| [`apps/`](apps/README.md) | Verified RAM-only **Universal PSRAM Boot Menu v5** (`boot_menu/psram_boot_menu.py`), standalone SD bootloader (`sd_boot_snake.py`), app exporter (`export_app.py`), **`NEON MAZE` 3D Raycaster (`games/ray3d/`)**, **Neon Snake** (`games/neon_snake/`), **`PSDIAG` 60 KB self-check (`tools/psram_diag/`)**, and dual-partition SD tools & exports (`sd_card/`). |
+| [`debug/`](debug/README.md) | Hardware bring-up probes (`SDMMC`/`V_MMC`, `IFC DMA` MBR & `FAT32`, `PSRAM` heap/exec, `GOUDA` SPI/DMA speed), shared `PMU` & `MIPS16e` helpers, and **complete failure log**. |
 | [`tests/`](tests/README.md) | Offline firmware verification (`verify_boot_unpack.c`) and Ghidra organization helper (`build_src_recon.py`). |
 | [`src/`](src/README.md) & [`include/`](include/) | Reconstructed clean C source tree (`boot/`, `hal/`, `rtos/`, `fs/`, `media/`, `conn/`, `gsm/`, `mmi/`) and [`Makefile`](Makefile). |
 | [`src_recon/`](src_recon/README.md) | Headless Ghidra 12.2 pseudo-C decompilation (`2,841` functions across `17` modules). |
@@ -80,24 +80,31 @@ Python dependencies are managed via `uv`:
 # Verify flash dumper CLI without hardware
 uv run --with pyusb --with libusb-package python dump_firmware.py --help
 
-# Dry-run Universal PSRAM Boot Menu v4 & MIPS-I load-use hazard audit
+# Dry-run Universal PSRAM Boot Menu v5 & MIPS-I load-use hazard audit
 uv run python apps/boot_menu/psram_boot_menu.py --dry-run
 
-# Launch Universal PSRAM Boot Menu v4 live (start script first, then enter Download Mode:
+# Launch Universal PSRAM Boot Menu v5 live (start script first, then enter Download Mode:
 # turn off -> plug in charger/USB -> option screen -> press 0 until "Open USB Download" (~1s window))
 uv run --with pyusb --with libusb-package python apps/boot_menu/psram_boot_menu.py --no-wait
 
+# Build & export all SD apps to F:\APPS\ (when connected in Mass Storage mode)
+uv run python apps/boot_menu/export_app.py --out-dir apps/sd_card/exports --copy-to F:\APPS
+uv run python apps/tools/psram_diag/psram_diag.py --out-dir apps/sd_card/exports --copy-to F:\APPS
+uv run python apps/games/ray3d/ray3d.py --out-dir apps/sd_card/exports --copy-to F:\APPS
+
 # Launch RAM-only Neon Snake directly over USB
 uv run --with pyusb --with libusb-package python apps/games/neon_snake/neon_snake_live.py
-
-# Export SNAKE.BIN + SNAKE.CFG to F:\APPS\ (when connected in Mass Storage mode)
-uv run python apps/boot_menu/export_app.py --out-dir apps/sd_card/exports --copy-to F:\APPS
 ```
 
-> **Verified Live Milestones (100% RAM-only, flash untouched):**
-> - **Universal PSRAM Boot Menu v4** (`apps/boot_menu/psram_boot_menu.py`): launches in **`0.07 s`** @ `0xA2500000` (`6,148 B`, `0` hazards), `8×8` icons, framed cyan/cobalt UI, inlined `GOUDA` SPI, partial 2-row redraw, live dual-partition FAT32 browsing (`PHONE OS`, `P1:SAVES/`, `P2:APPS/`), and **multi-cluster FAT32 chain loading** (`<= 4 KB` → `0xa1c00800`, `> 4 KB` → `0xA2520000` up to `2.875 MB`). User-confirmed **"Perfect"**.
-> - **Standalone SD Boot** (`apps/boot_menu/sd_boot_snake.py`): `0.03 s` launch, `108.6 s` continuous Neon Snake loaded 100% off `P2:/APPS/SNAKE.BIN` with zero bytes sent over USB.
-> - **Direct USB Neon Snake** (`apps/games/neon_snake/neon_snake_live.py`): `0.07 s` launch, `122.1 s+` verified, clean `*+#` exit.
-> - **8 MB PSRAM (`0xA2000000`–`0xA27FFFFF`):** already enabled by BootROM; **`0xA2500000`–`0xA27FFFFF` (`3.0 MB`)** is clean, writable, and directly executable (`0xCAFEBEEF`).
->
+## Verified Live Highlights (100% RAM-Only, Flash Untouched)
+
+- **Universal PSRAM Boot Menu v5** (`apps/boot_menu/psram_boot_menu.py`): `0.07–0.08 s` launch @ `0xA2500000` (`6,188 B`, `0` hazards), renders into a `40 KB` framebuffer (`0xA2512000`) and blasts full `128×160` RGB565 frames via **`7 ms` hardware `GOUDA` `OvlLayer0` DMA blit** (`0x80000200`, `div=2`). Includes `8×8` icons, live dual-partition FAT32 browsing (`PHONE OS`, `P1:SAVES/`, `P2:APPS/`), and **multi-cluster FAT32 chain loading** (`<= 4 KB` → `0xa1c00800`, `> 4 KB` → `0xA2520000` up to `2.875 MB`).
+- **Hardware `GOUDA` `OvlLayer0` DMA Blit (`17.6×` faster LCD!):** Cuts full-screen `128×160` RGB565 updates from `123 ms` (SW SPI) → **`7 ms` (`142.8 FPS` display ceiling)**.
+- **Textured 3D Raycaster — `NEON MAZE`** (`apps/games/ray3d/ray3d.py`): `32,924 B` (`65` sectors, `9` clusters), executes hot code from **zero-wait-state internal SRAM (`0xA1C00800`)** with **async double-buffered `OvlLayer0` DMA** (`FB0=0xA2540000`, `FB1=0xA2550000`):
+  - **v6 FPS progression:** `5 FPS` (uncached PSRAM + SW SPI) → `15 FPS` (uncached + `OvlLayer0` DMA) → `29 FPS` (SRAM + SW SPI) → `62 FPS` (SRAM + sync DMA) → **`111 FPS`** (SRAM + async double-buffered DMA, `R=9 ms`, `B=0 ms` wait — **`22.2×` speedup!**).
+  - **v7 mini-game:** `dt`-scaled smooth walking (`~2.4 tiles/s`) & turning (`~135°/s`), `±0.19` tile collision radius, 8 bobbing `16×16` Z-buffered 3D Energy Orbs, live minimap markers, emerald EXIT portal, and `YOU WIN!` replay screen.
+- **`PSDIAG.BIN` (`60 KB` / 15 clusters)** (`apps/tools/psram_diag/psram_diag.py`): verified `CRC-32` (`0xB9F2695A`) + `119/119` per-sector FNV-1a self-check (0 DMA errors) and `2.88 MB` PSRAM R/W bench (`0xA2530000`–`0xA27FFFFF`: `0` errors, `2,228 KB/s`).
+- **Standalone SD Boot** (`apps/boot_menu/sd_boot_snake.py`): `0.03 s` launch, `108.6 s` continuous Neon Snake loaded 100% off `P2:/APPS/SNAKE.BIN` with zero bytes sent over USB.
+- **Direct USB Neon Snake** (`apps/games/neon_snake/neon_snake_live.py`): `0.07 s` launch, `122.1 s+` verified, clean `*+#` exit.
+
 > **Safety:** All scripts run strictly from volatile RAM and never modify SPI NOR flash or NV sectors. See [`AGENTS.md`](AGENTS.md), [`debug/README.md`](debug/README.md), and [`docs/ram_execution_and_lcd.md`](docs/ram_execution_and_lcd.md).

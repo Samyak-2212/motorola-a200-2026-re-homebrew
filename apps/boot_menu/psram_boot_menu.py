@@ -41,7 +41,7 @@ from ram_game import (
     R_A0, R_A1, R_A2, R_A3, R_RA, R_S0, R_S1, R_S2, R_S3, R_S4, R_S5, R_S6, R_S7,
     R_SP, R_T0, R_T1, R_T2, R_T3, R_T4, R_T5, R_T6, R_T7, R_T8, R_T9, R_V0, R_ZERO,
     addiu, addu, and_, andi, assemble, beq, bne, emit_bytes, encode_text_indices,
-    j_, jal_, jr_ra, la, li32, lbu, lw, or_, ori, sb, sll, sltu, srl, srlv, subu, sw,
+    j_, jal_, jr_ra, la, li32, lbu, lw, or_, ori, sb, sh, sll, sltu, srl, srlv, subu, sw,
 )
 
 CODE_BASE      = 0xA2500000
@@ -49,6 +49,7 @@ BUF_ADDR       = 0xA2510000    # 512 B dir/MBR/BPB buffer
 FAT_BUF        = 0xA2510200    # 512 B cached FAT32 sector
 DIR_TBL        = 0xA2510400    # +0x00: count, +0x04 + i*20: 11B name + 1B flags + u32 cluster + u32 size
 NAV_ST         = 0xA2510700
+FB_ADDR        = 0xA2512000    # 40 KB (128x160x2) LE RGB565 framebuffer for 7ms OvlLayer0 DMA blit!
 PSRAM_APP_BASE = 0xA2520000
 SRAM_APP_BASE  = 0xA1C00800
 MAX_PSRAM_APP  = 0x002E0000    # 2.875 MB cap (0xA2520000..0xA27FFFFF)
@@ -164,6 +165,10 @@ def build_psram_boot_menu(base: int = CODE_BASE) -> bytes:
         sw(R_S1, 0x14, R_S0), ori(R_A0, R_ZERO, 5), jal_("delay_ms"), NOP,
         sw(R_S1, 0x10, R_S0), ori(R_A0, R_ZERO, 20), jal_("delay_ms"), NOP,
         *li32(R_S6, 0xa1a21000), *li32(R_T0, 0x00040501), sw(R_T0, 0x90, R_S6),
+        *li32(R_T0, 0x00000060), sw(R_T0, 0x7c, R_S6),
+        sw(R_ZERO, 0x84, R_S6),
+        sw(R_ZERO, 0x1c, R_S6), sw(R_ZERO, 0x40, R_S6),
+        sw(R_ZERO, 0x54, R_S6), sw(R_ZERO, 0x68, R_S6),
         *la(R_S0, "init_data"),
         "ilp",
         lbu(R_T0, 0, R_S0), lbu(R_A0, 1, R_S0), addiu(R_S0, R_S0, 2),
@@ -218,7 +223,7 @@ def build_psram_boot_menu(base: int = CODE_BASE) -> bytes:
         sw(R_ZERO, 0x48, R_S7),
         ori(R_S3, R_ZERO, 0),
         "rt_lp",
-        beq(R_S3, R_S4, "poll"), NOP,
+        beq(R_S3, R_S4, "do_blit"), NOP,
         addu(R_A0, R_S3, R_ZERO), jal_("draw_one_row"), NOP,
         addiu(R_S3, R_S3, 1), j_("rt_lp"), NOP,
 
@@ -228,7 +233,7 @@ def build_psram_boot_menu(base: int = CODE_BASE) -> bytes:
         bne(R_S4, R_ZERO, "dd_go"), NOP,
         *la(R_A2, "emp_txt"), ori(R_A0, R_ZERO, 20), ori(R_A1, R_ZERO, 64),
         *li32(R_T0, C_MUTED), *li32(R_T1, C_BG), jal_("draw_text"), NOP,
-        j_("poll"), NOP,
+        j_("do_blit"), NOP,
         "dd_go",
         lw(R_T2, 0x0c, R_S7), NOP,
         ori(R_T3, R_ZERO, 7), sltu(R_T4, R_T2, R_T3),
@@ -239,10 +244,13 @@ def build_psram_boot_menu(base: int = CODE_BASE) -> bytes:
         sw(R_S3, 0x48, R_S7),
         ori(R_S2, R_ZERO, 0),
         "dd_lp",
-        beq(R_S3, R_S4, "poll"), NOP,
-        ori(R_T7, R_ZERO, 7), beq(R_S2, R_T7, "poll"), NOP,
+        beq(R_S3, R_S4, "do_blit"), NOP,
+        ori(R_T7, R_ZERO, 7), beq(R_S2, R_T7, "do_blit"), NOP,
         addu(R_A0, R_S3, R_ZERO), jal_("draw_one_row"), NOP,
         addiu(R_S3, R_S3, 1), addiu(R_S2, R_S2, 1), j_("dd_lp"), NOP,
+
+        "do_blit",
+        jal_("present_fb"), NOP,
 
         # =====================================================================
         # KEYPAD LOOP (fast partial 2-row redraw on scroll!)
@@ -284,6 +292,7 @@ def build_psram_boot_menu(base: int = CODE_BASE) -> bytes:
         "fm_do",
         lw(R_A0, 0x44, R_S7), NOP, jal_("draw_one_row"), NOP,
         lw(R_A0, 0x0c, R_S7), NOP, jal_("draw_one_row"), NOP,
+        jal_("present_fb"), NOP,
         j_("poll"), NOP,
 
         # OK / 5
@@ -331,12 +340,14 @@ def build_psram_boot_menu(base: int = CODE_BASE) -> bytes:
         j_("redraw"), NOP,
 
         "boot_os",
+        jal_("restore_gouda"), NOP,
         *li32(R_T0, 0xa1a01000),
         lw(R_T1, 0x14, R_S7), NOP, sw(R_T1, 0x08, R_T0),
         lw(R_T1, 0x18, R_S7), NOP, sw(R_T1, 0x14, R_T0),
         *li32(R_T0, PHONE_OS_ENTRY), 0x00000008 | (R_T0 << 21), NOP,
 
         "exit_brom",
+        jal_("restore_gouda"), NOP,
         *li32(R_T0, 0xa1a01000),
         lw(R_T1, 0x14, R_S7), NOP, sw(R_T1, 0x08, R_T0),
         lw(R_T1, 0x18, R_S7), NOP, sw(R_T1, 0x14, R_T0),
@@ -577,7 +588,9 @@ def build_psram_boot_menu(base: int = CODE_BASE) -> bytes:
         *li32(R_T0, 512), sltu(R_T1, R_S5, R_T0), bne(R_T1, R_ZERO, "cl_jmp"), NOP,
         addiu(R_S5, R_S5, -512), j_("sec_lp"), NOP,
         "sec_dn", addu(R_A0, R_S2, R_ZERO), jal_("fat_next"), NOP, addu(R_S2, R_V0, R_ZERO), j_("cl_lp"), NOP,
-        "cl_jmp", 0x00000008 | (R_S6 << 21), NOP,
+        "cl_jmp",
+        jal_("restore_gouda"), NOP,
+        0x00000008 | (R_S6 << 21), NOP,
 
         "cl2l",
         lw(R_T1, 0x2c, R_S7), lw(R_V0, 0x34, R_S7), NOP, addiu(R_T0, R_A0, -2),
@@ -641,89 +654,98 @@ def build_psram_boot_menu(base: int = CODE_BASE) -> bytes:
         ori(R_A0, R_ZERO, 0x2C), jal_("lcd_cmd"), NOP,
         lw(R_RA, 4, R_SP), addiu(R_SP, R_SP, 8), jr_ra(), NOP,
 
-        # Fast inlined SPI fill_rect(a0=x, a1=y, a2=w, a3=h, t0=color565)
-        "fill_rect",
-        addiu(R_SP, R_SP, -16), sw(R_RA, 12, R_SP), sw(R_S0, 8, R_SP), sw(R_S1, 4, R_SP), sw(R_T0, 0, R_SP),
-        addu(R_S0, R_A2, R_ZERO), addu(R_S1, R_A3, R_ZERO),
-        addu(R_A2, R_A0, R_A2), addiu(R_A2, R_A2, -1),
-        addu(R_A3, R_A1, R_A3), addiu(R_A3, R_A3, -1),
-        jal_("set_win"), NOP,
-        ori(R_T3, R_ZERO, 0),
-        "fm", beq(R_S1, R_ZERO, "fmd"), NOP, addu(R_T3, R_T3, R_S0), addiu(R_S1, R_S1, -1), j_("fm"), NOP,
-        "fmd", lw(R_T0, 0, R_SP), NOP,
-        *li32(R_T6, 0x00030000),
-        srl(R_T4, R_T0, 8), or_(R_T4, R_T4, R_T6),
-        andi(R_T5, R_T0, 0xFF), or_(R_T5, R_T5, R_T6),
-        "fp", beq(R_T3, R_ZERO, "fd"), NOP,
-        "f_w1", lw(R_T8, 0x04, R_S6), NOP, andi(R_T8, R_T8, 0x10), bne(R_T8, R_ZERO, "f_w1"), NOP,
-        sw(R_T4, 0x8c, R_S6),
-        "f_w2", lw(R_T8, 0x04, R_S6), NOP, andi(R_T8, R_T8, 0x10), bne(R_T8, R_ZERO, "f_w2"), NOP,
-        sw(R_T5, 0x8c, R_S6),
-        addiu(R_T3, R_T3, -1), j_("fp"), NOP,
-        "fd", lw(R_S1, 4, R_SP), lw(R_S0, 8, R_SP), lw(R_RA, 12, R_SP), addiu(R_SP, R_SP, 16), jr_ra(), NOP,
+        # v5: Fast framebuffer rendering -> 7ms hardware GOUDA OvlLayer0 DMA blit!
+        # Self-contained GOUDA base (never assume caller left R_S6 == 0xa1a21000!)
+        "restore_gouda",
+        *li32(R_T4, 0xa1a21000),
+        *li32(R_T3, 0x00100000),
+        "rg_w", lw(R_T2, 0x04, R_T4), NOP, andi(R_T2, R_T2, 0x11),
+        beq(R_T2, R_ZERO, "rg_d"), NOP, addiu(R_T3, R_T3, -1), bne(R_T3, R_ZERO, "rg_w"), NOP,
+        "rg_d",
+        sw(R_ZERO, 0x1c, R_T4), sw(R_ZERO, 0x40, R_T4),
+        sw(R_ZERO, 0x54, R_T4), sw(R_ZERO, 0x68, R_T4),
+        *li32(R_T0, 0x00040501), sw(R_T0, 0x90, R_T4),
+        jr_ra(), NOP,
 
-        # Fast inlined SPI draw_icon(a0=x, a1=y, a2=icon_idx 0..3, t0=fg, t1=bg) — 8x8 bitmap
+        "present_fb",
+        addiu(R_SP, R_SP, -8), sw(R_RA, 4, R_SP),
+        *li32(R_S6, 0xa1a21000),
+        *li32(R_T3, 0x00100000),
+        "pf_w0", lw(R_T2, 0x04, R_S6), NOP, andi(R_T2, R_T2, 0x11),
+        beq(R_T2, R_ZERO, "pf_go"), NOP, addiu(R_T3, R_T3, -1), bne(R_T3, R_ZERO, "pf_w0"), NOP,
+        "pf_go",
+        *li32(R_T0, 0x00040101), sw(R_T0, 0x90, R_S6),  # div=2 (50 MHz GC9109!)
+        ori(R_A0, R_ZERO, 0), ori(R_A1, R_ZERO, 0), ori(R_A2, R_ZERO, 127), ori(R_A3, R_ZERO, 159),
+        jal_("set_win"), NOP,
+        sw(R_ZERO, 0x1c, R_S6), sw(R_ZERO, 0x54, R_S6), sw(R_ZERO, 0x68, R_S6),
+        *li32(R_T0, 0x80000200), sw(R_T0, 0x40, R_S6),  # enable | stride=128 px | fmt=0 RGB565 LE
+        sw(R_ZERO, 0x44, R_S6),
+        *li32(R_T0, (159 << 16) | 127), sw(R_T0, 0x48, R_S6),
+        *li32(R_T0, 0x0FF00000), sw(R_T0, 0x4c, R_S6),
+        *li32(R_T0, FB_ADDR), sw(R_T0, 0x50, R_S6),
+        sw(R_ZERO, 0x10, R_S6),
+        *li32(R_T0, (159 << 16) | 127), sw(R_T0, 0x14, R_S6),
+        *li32(R_T0, 0x00000060), sw(R_T0, 0x7c, R_S6),
+        sw(R_ZERO, 0x0c, R_S6), sw(R_ZERO, 0x84, R_S6),
+        ori(R_T0, R_ZERO, 1), sw(R_T0, 0x00, R_S6),
+        *li32(R_T3, 0x00400000),
+        "pf_w1", lw(R_T2, 0x04, R_S6), NOP, andi(R_T2, R_T2, 0x11),
+        beq(R_T2, R_ZERO, "pf_dn"), NOP, addiu(R_T3, R_T3, -1), bne(R_T3, R_ZERO, "pf_w1"), NOP,
+        "pf_dn",
+        lw(R_RA, 4, R_SP), addiu(R_SP, R_SP, 8), jr_ra(), NOP,
+
+        # Framebuffer fill_rect(a0=x, a1=y, a2=w, a3=h, t0=color565) — zero SPI polling!
+        "fill_rect",
+        sll(R_T1, R_A1, 8), sll(R_T2, R_A0, 1), addu(R_T1, R_T1, R_T2),
+        *li32(R_T2, FB_ADDR), addu(R_T1, R_T1, R_T2),
+        "fr_y",
+        beq(R_A3, R_ZERO, "fr_d"), NOP,
+        addu(R_T3, R_T1, R_ZERO), addu(R_T4, R_A2, R_ZERO),
+        "fr_x",
+        beq(R_T4, R_ZERO, "fr_yn"), NOP,
+        sh(R_T0, 0, R_T3), addiu(R_T3, R_T3, 2), addiu(R_T4, R_T4, -1), j_("fr_x"), NOP,
+        "fr_yn",
+        addiu(R_T1, R_T1, 256), addiu(R_A3, R_A3, -1), j_("fr_y"), NOP,
+        "fr_d", jr_ra(), NOP,
+
+        # Framebuffer draw_icon(a0=x, a1=y, a2=icon_idx 0..3, t0=fg, t1=bg) — 8x8 bitmap
         "draw_icon",
-        addiu(R_SP, R_SP, -28),
-        sw(R_RA, 24, R_SP), sw(R_S0, 20, R_SP), sw(R_S1, 16, R_SP),
-        sw(R_T0, 12, R_SP), sw(R_T1, 8, R_SP),
-        sll(R_T2, R_A2, 3), *la(R_S0, "icon_data"), addu(R_S0, R_S0, R_T2),
-        addiu(R_A2, R_A0, 7), addiu(R_A3, R_A1, 7), jal_("set_win"), NOP,
-        # Pre-compute 32-bit GOUDA tokens: t4=fg_hi, t5=fg_lo, s1=bg_hi, t9=bg_lo
-        lw(R_T0, 12, R_SP), lw(R_T1, 8, R_SP), *li32(R_T2, 0x00030000),
-        srl(R_T4, R_T0, 8), or_(R_T4, R_T4, R_T2),
-        andi(R_T5, R_T0, 0xFF), or_(R_T5, R_T5, R_T2),
-        srl(R_S1, R_T1, 8), or_(R_S1, R_S1, R_T2),
-        andi(R_T9, R_T1, 0xFF), or_(R_T9, R_T9, R_T2),
-        ori(R_T6, R_ZERO, 0),  # row 0..7
+        sll(R_T2, R_A2, 3), *la(R_T3, "icon_data"), addu(R_T3, R_T3, R_T2),
+        sll(R_T4, R_A1, 8), sll(R_T5, R_A0, 1), addu(R_T4, R_T4, R_T5),
+        *li32(R_T5, FB_ADDR), addu(R_T4, R_T4, R_T5),
+        ori(R_T6, R_ZERO, 0),
         "ir", ori(R_T2, R_ZERO, 8), beq(R_T6, R_T2, "id_end"), NOP,
-        addu(R_T2, R_S0, R_T6), lbu(R_T3, 0, R_T2), NOP,  # row byte
-        ori(R_T7, R_ZERO, 7),  # bit 7..0
+        addu(R_T2, R_T3, R_T6), lbu(R_T5, 0, R_T2), NOP,
+        addu(R_T8, R_T4, R_ZERO), ori(R_T7, R_ZERO, 7),
         "ic",
-        srlv(R_A0, R_T3, R_T7), andi(R_A0, R_A0, 1),
-        beq(R_A0, R_ZERO, "ic_bg"), NOP,
-        addu(R_A2, R_T4, R_ZERO), addu(R_A3, R_T5, R_ZERO), j_("ic_px"), NOP,
-        "ic_bg", addu(R_A2, R_S1, R_ZERO), addu(R_A3, R_T9, R_ZERO),
-        "ic_px",
-        "iw1", lw(R_T8, 0x04, R_S6), NOP, andi(R_T8, R_T8, 0x10), bne(R_T8, R_ZERO, "iw1"), NOP,
-        sw(R_A2, 0x8c, R_S6),
-        "iw2", lw(R_T8, 0x04, R_S6), NOP, andi(R_T8, R_T8, 0x10), bne(R_T8, R_ZERO, "iw2"), NOP,
-        sw(R_A3, 0x8c, R_S6),
+        srlv(R_T9, R_T5, R_T7), andi(R_T9, R_T9, 1),
+        beq(R_T9, R_ZERO, "ic_bg"), NOP,
+        sh(R_T0, 0, R_T8), j_("ic_nx"), NOP,
+        "ic_bg", sh(R_T1, 0, R_T8),
+        "ic_nx",
+        addiu(R_T8, R_T8, 2),
         beq(R_T7, R_ZERO, "ic_rn"), NOP,
         addiu(R_T7, R_T7, -1), j_("ic"), NOP,
-        "ic_rn", addiu(R_T6, R_T6, 1), j_("ir"), NOP,
-        "id_end",
-        lw(R_S1, 16, R_SP), lw(R_S0, 20, R_SP), lw(R_RA, 24, R_SP), addiu(R_SP, R_SP, 28), jr_ra(), NOP,
+        "ic_rn", addiu(R_T4, R_T4, 256), addiu(R_T6, R_T6, 1), j_("ir"), NOP,
+        "id_end", jr_ra(), NOP,
 
-        # Fast inlined SPI draw_glyph(a0=x, a1=y, a2=idx, t0=fg, t1=bg) — 5x7, zero jal overhead!
+        # Framebuffer draw_glyph(a0=x, a1=y, a2=idx, t0=fg, t1=bg) — 5x7 bitmap
         "draw_glyph",
-        addiu(R_SP, R_SP, -24),
-        sw(R_RA, 20, R_SP), sw(R_S0, 16, R_SP), sw(R_S1, 12, R_SP),
-        sw(R_T0, 8, R_SP), sw(R_T1, 4, R_SP),
-        sll(R_T2, R_A2, 2), addu(R_T2, R_T2, R_A2), *la(R_S0, "font_data"), addu(R_S0, R_S0, R_T2),
-        addiu(R_A2, R_A0, 4), addiu(R_A3, R_A1, 6), jal_("set_win"), NOP,
-        # Pre-compute 32-bit GOUDA tokens: t4=fg_hi, t5=fg_lo, s1=bg_hi, t9=bg_lo
-        lw(R_T0, 8, R_SP), lw(R_T1, 4, R_SP), *li32(R_T2, 0x00030000),
-        srl(R_T4, R_T0, 8), or_(R_T4, R_T4, R_T2),
-        andi(R_T5, R_T0, 0xFF), or_(R_T5, R_T5, R_T2),
-        srl(R_S1, R_T1, 8), or_(R_S1, R_S1, R_T2),
-        andi(R_T9, R_T1, 0xFF), or_(R_T9, R_T9, R_T2),
+        sll(R_T2, R_A2, 2), addu(R_T2, R_T2, R_A2), *la(R_T3, "font_data"), addu(R_T3, R_T3, R_T2),
+        sll(R_T4, R_A1, 8), sll(R_T5, R_A0, 1), addu(R_T4, R_T4, R_T5),
+        *li32(R_T5, FB_ADDR), addu(R_T4, R_T4, R_T5),
         ori(R_T6, R_ZERO, 0),
-        "gr", ori(R_T2, R_ZERO, 7), beq(R_T6, R_T2, "gd"), NOP, ori(R_T7, R_ZERO, 0),
+        "gr", ori(R_T2, R_ZERO, 7), beq(R_T6, R_T2, "gd"), NOP,
+        addu(R_T8, R_T4, R_ZERO), ori(R_T7, R_ZERO, 0),
         "gc", ori(R_T2, R_ZERO, 5), beq(R_T7, R_T2, "gn"), NOP,
-        addu(R_T2, R_S0, R_T7), lbu(R_T3, 0, R_T2), NOP,
-        srlv(R_T3, R_T3, R_T6), andi(R_T3, R_T3, 1),
-        beq(R_T3, R_ZERO, "gb"), NOP,
-        addu(R_A2, R_T4, R_ZERO), addu(R_A3, R_T5, R_ZERO), j_("gp"), NOP,
-        "gb", addu(R_A2, R_S1, R_ZERO), addu(R_A3, R_T9, R_ZERO),
-        "gp",
-        "gw1", lw(R_T8, 0x04, R_S6), NOP, andi(R_T8, R_T8, 0x10), bne(R_T8, R_ZERO, "gw1"), NOP,
-        sw(R_A2, 0x8c, R_S6),
-        "gw2", lw(R_T8, 0x04, R_S6), NOP, andi(R_T8, R_T8, 0x10), bne(R_T8, R_ZERO, "gw2"), NOP,
-        sw(R_A3, 0x8c, R_S6),
-        addiu(R_T7, R_T7, 1), j_("gc"), NOP,
-        "gn", addiu(R_T6, R_T6, 1), j_("gr"), NOP,
-        "gd", lw(R_S1, 12, R_SP), lw(R_S0, 16, R_SP), lw(R_RA, 20, R_SP), addiu(R_SP, R_SP, 24), jr_ra(), NOP,
+        addu(R_T2, R_T3, R_T7), lbu(R_T5, 0, R_T2), NOP,
+        srlv(R_T5, R_T5, R_T6), andi(R_T5, R_T5, 1),
+        beq(R_T5, R_ZERO, "gb"), NOP,
+        sh(R_T0, 0, R_T8), j_("gp"), NOP,
+        "gb", sh(R_T1, 0, R_T8),
+        "gp", addiu(R_T8, R_T8, 2), addiu(R_T7, R_T7, 1), j_("gc"), NOP,
+        "gn", addiu(R_T4, R_T4, 256), addiu(R_T6, R_T6, 1), j_("gr"), NOP,
+        "gd", jr_ra(), NOP,
 
         "draw_text",
         addiu(R_SP, R_SP, -16), sw(R_RA, 12, R_SP), sw(R_S0, 8, R_SP), sw(R_S1, 4, R_SP), sw(R_S2, 0, R_SP),
@@ -749,7 +771,7 @@ def build_psram_boot_menu(base: int = CODE_BASE) -> bytes:
         "icon_data", *emit_bytes(ICON_BLOB),
         "ascii_lut", *emit_bytes(ascii_lut),
         "hdr_txt",   *emit_bytes(encode_text_indices("MOTO A200")),
-        "bdg_txt",   *emit_bytes(encode_text_indices("V4")),
+        "bdg_txt",   *emit_bytes(encode_text_indices("V5")),
         "ftr_txt",   *emit_bytes(encode_text_indices("2/8 OK 4 *+#")),
         "r0_txt",    *emit_bytes(encode_text_indices("PHONE OS")),
         "r1_txt",    *emit_bytes(encode_text_indices("P1:SAVES/")),
@@ -769,7 +791,7 @@ def main() -> int:
 
     blob = build_psram_boot_menu()
     hazards = check_load_use_hazards(blob)
-    print(f"[dry-run] psram_boot_menu v4: {len(blob)}B ({CODE_BASE:#x}..{CODE_BASE+len(blob):#x}), hazards={hazards}", flush=True)
+    print(f"[dry-run] psram_boot_menu v5: {len(blob)}B ({CODE_BASE:#x}..{CODE_BASE+len(blob):#x}), hazards={hazards}", flush=True)
     assert CODE_BASE + len(blob) <= BUF_ADDR, f"Code overflowed into BUF_ADDR ({BUF_ADDR:#x})!"
     assert hazards == 0, f"Found {hazards} MIPS-I load-use hazards!"
     if args.dry_run:
@@ -879,8 +901,8 @@ def main() -> int:
     recv_pkt(2.0)
 
     print(
-        f"PSRAM Boot Menu v4 live in {time.time()-t_up:.2f}s @ 0x{CODE_BASE:08X}! "
-        "(Icons + framed UI + fast inlined SPI; 2/8 scroll, OK/5 open/run, 4 back, *+# exit)",
+        f"PSRAM Boot Menu v5 live in {time.time()-t_up:.2f}s @ 0x{CODE_BASE:08X}! "
+        "(7ms HW GOUDA OvlLayer0 DMA blit + icons + framed UI; 2/8 scroll, OK/5 open/run, 4 back, *+# exit)",
         flush=True,
     )
     start_play = time.time()
@@ -899,7 +921,7 @@ def main() -> int:
                 break
         if int(elapsed) // 10 > last_log:
             last_log = int(elapsed) // 10
-            print(f"[{elapsed:.1f}s] running v4 from PSRAM (press *+# on phone to exit)", flush=True)
+            print(f"[{elapsed:.1f}s] running v5 from PSRAM (press *+# on phone to exit)", flush=True)
     return 0
 
 

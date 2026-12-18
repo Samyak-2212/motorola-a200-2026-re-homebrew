@@ -8,8 +8,8 @@ Repository guidance for working with the **Motorola Moto A200 2026** (SC6533G / 
 - `dump_firmware.py`: Python SPI NOR flash dumper using Coolsand `HOST_USB` (`0x1E04:0900`).
 - `moto_a200_2026_flash_4mb.bin`: 4 MB (`4,194,304` bytes) SPI NOR flash dump (`0x88000000`–`0x883FFFFF`, **gitignored / private**).
 - `docs/ram_execution_and_lcd.md`: **Read first for RAM-only execution work.** Documents `HOST_USB` `0xAD` wire protocol, `GC9109`/`PMU`/`V_MMC`/`SDMMC`/`IFC DMA`/`PSRAM`/`SYS_IRQ`/`WD_Ctrl`/keypad register notes, verified runs, and root causes of earlier bugs.
-- `apps/`: Verified RAM-only **Universal PSRAM Boot Menu v4** (`apps/boot_menu/psram_boot_menu.py`), standalone SD bootloader (`apps/boot_menu/sd_boot_snake.py`), app exporter (`apps/boot_menu/export_app.py`), **Neon Snake** (`apps/games/neon_snake/`), and dual-partition SD tools & exports (`apps/sd_card/`).
-- `debug/`: Verified hardware probes (`probe_sdmmc.py`, `probe_sd_mbr.py`, `probe_sd_fat32.py`, `probe_psram_ro.py`, `probe_psram_heap.py`), shared helpers (`bisect_hw.py`, `dis16.py`), and **failure log** (`debug/README.md`).
+- `apps/`: Verified RAM-only **Universal PSRAM Boot Menu v5** (`apps/boot_menu/psram_boot_menu.py`, `7 ms` HW `OvlLayer0` DMA blit), standalone SD bootloader (`apps/boot_menu/sd_boot_snake.py`), app exporter (`apps/boot_menu/export_app.py`), **`NEON MAZE` 3D Raycaster** (`apps/games/ray3d/ray3d.py`, `111 FPS` engine), **Neon Snake** (`apps/games/neon_snake/`), **`PSDIAG` 60 KB self-check** (`apps/tools/psram_diag/psram_diag.py`), and dual-partition SD tools & exports (`apps/sd_card/`).
+- `debug/`: Verified hardware probes (`probe_sdmmc.py`, `probe_sd_mbr.py`, `probe_sd_fat32.py`, `probe_psram_ro.py`, `probe_psram_heap.py`, `probe_gouda_speed.py`), shared helpers (`bisect_hw.py`, `dis16.py`), and **failure log** (`debug/README.md`).
 - `tests/`: Offline firmware & Ghidra verification helpers (`verify_boot_unpack.c`, `build_src_recon.py`).
 - `src/` & `include/`: Clean reconstructed C source tree (`Makefile` builds offline checks).
 - `src_recon/`: Ghidra 12.2 pseudo-C decompilation (`2,841` functions).
@@ -40,6 +40,7 @@ Repository guidance for working with the **Motorola Moto A200 2026** (SC6533G / 
 - **Do not probe unmapped memory addresses** (e.g., `0xe0000000`) over `HOST_USB`. Reading unmapped addresses causes a MIPS data bus exception and freezes the phone's USB loop until battery-pull reset.
 - **Do not write to `0xA2000900`–`0xA2369820` (retail PSRAM image/ISRs) from BootROM.** Use `0xa1c00800`–`0xa1c01fff` (`6 KB` internal SRAM) or **`0xA2500000`–`0xA27FFFFF` (`3.0 MB` verified free PSRAM heap)**.
 - **Always power `V_MMC` (`PMU[0x03]` clear bit `6`) before `SDMMC` (`0xa1a17000`) commands, and release every `IFC DMA` (`0xa1a09000`) channel with `control = 0x02` (`SYS_IFC_DISABLE`).**
+- **For `GOUDA` `OvlLayer0` (`0xa1a21000`) DMA blit:** disable `VidLayer` (`+0x1c=0`), `OvlLayer1` (`+0x54=0`), and `OvlLayer2` (`+0x68=0`); use `+0x40 = 0x80000200` (`stride=128` **pixels**, `fmt=0` `RGB565` LE) and `+0x90 = 0x00040101` (`div=2`; `div=1` stalls GC9109).
 - **Keep operations read-only unless explicitly requested:** Only read from verified mapped regions (e.g., SPI NOR flash at `0x88000000`–`0x883FFFFF`, wrapping at `+4 MB`, max `1024` bytes per block read). Do not issue flash write/erase commands or `DIAG` NV writes without explicit user instruction and a verified backup.
 - **Never commit or expose sensitive personal data** extracted from the flash dump (such as IMEI, contacts, SMS, or user credentials).
 - **Driver installation requires elevation:** Installing `.inf` drivers (`pnputil`) or binding `WinUSB` (Zadig) requires Windows Administrator / UAC elevation.

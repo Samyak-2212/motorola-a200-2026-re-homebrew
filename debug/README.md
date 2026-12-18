@@ -17,6 +17,7 @@ Hardware probes and low-level helpers used to bring up **PMU (`V_MMC`)**, **`SDM
 | `probe_sd_fat32.py` | Read-only `FAT32` path probe (`1,656 B`, `0` hazards) with `SYS_IFC_DISABLE = 0x02` channel release. **Verified live:** `512/512 B` byte-for-byte match of `F:\APPS\SNAKE.BIN`. |
 | `probe_psram_ro.py` | Pure `0x03` read-only `SYS_CTRL` / `EBC` / `MEM_BRIDGE` / `0xA2000000..0xA2100000` snapshot. **Verified live:** proved `0xA2000900..0xA2369820` already holds the retail OS runtime/ISRs out of BootROM. |
 | `probe_psram_heap.py` | Free PSRAM heap (`0xA2500000..0xA27FFFFF`, `3.0 MB`) R/W + direct MIPS32 execute probe. **Verified live:** all offsets `ok=True`, `0xA2500000` returned `0xCAFEBEEF`. |
+| `probe_gouda_speed.py` | Standalone `GOUDA` SPI clock divider (`div=10, 5, 3, 2, 1`) and `OvlLayer0` hardware DMA blit benchmark (`1,860 B`, `0` hazards; dry-run verified; live numbers confirmed via `RAY3D` v1–v6). |
 
 ### Quick Offline Verification
 ```powershell
@@ -45,3 +46,14 @@ These experimental scripts were deleted after diagnosing their exact root causes
 | `ifc_ch = 0x0F`, `ifc_tc_after = 0x0F`, zeroed buffer | `read_sec` never released hardware IFC DMA channels (`0..6`), exhausting all 7 channels after ~7 reads. | Always write `0x02` (`SYS_IFC_DISABLE`) to `ch_base + 0x00` after every sector read (and power-cycle once if channels were already leaked). |
 | `data_lba` pointed to `FAT0` (`f8ffff0f...`) | In early `probe_sd_fat32.py`, `nfats` was stored in `$t3`, which helper `rd_u32` clobbered to `0`. | Keep `nfats` in callee-saved register `$s3`/`$s6` across `rd_u32`. |
 | `sd_boot_snake.py` raw `sltu` / `0x01AC0000` typo (caught in review) | Early `sd_explorer_live.py` OR'd `0x01AC0000` with register fields in `delay_ms` and used a dict instead of `LCD_INIT_TABLES["gc9109"]["seq"]`. | Replaced with `sltu()` / `srlv()` helpers from `ram_game.py` and verified GOUDA offsets (`0x90`, `0x8c`, `0x04`). |
+
+### GOUDA `OvlLayer0` DMA & `RAY3D` Bring-Up Lessons (Resolved Live)
+
+| Error / Symptom | Root Cause | Fix Applied |
+|---|---|---|
+| `D1` (`0x00040081`) paused / stalled screen | `div=1` exceeds GC9109 SPI clock limit. | Cap at **`div=2` (`0x00040101`, `50 MHz`)** as used by retail `hal_GoudaSerialOpen(1, 50000000, ...)`. |
+| `HW` blit showed `"Open USB Download"` splash | BootROM leaves its splash active on `OvlLayer1` (`+0x54`) / `OvlLayer2` (`+0x68`), which hardware-composite over `OvlLayer0`. | Always clear `+0x1c`, `+0x54`, and `+0x68` to `0` before triggering `GOUDA`. |
+| `HW` blit looked dotted, whitish-green, and saturated | `OvlLayer0` `fmt=1` (`0x80000401`) is 32-bit RGBA, not 16-bit RGB565. | Use **`fmt=0` (`RGB565` LE)**. |
+| `HW` blit squeezed full scene into top half + dots below | `gd_ol_stride` (`bits [14:2]`) is in **pixels (halfwords)**, not bytes; `256` stepped 2 rows per scanline. | Use **`0x80000200`** (`stride=128` pixels `<< 2`, `fmt=0`). |
+| Boot Menu v5 powered off when launching `RAY3D` | `restore_gouda` assumed `$s6 == 0xa1a21000`, but `load_chain_and_run` holds the app entry address (`0xA2520000`) in `$s6`, overwriting app code. | Load `0xa1a21000` explicitly into `$t4` inside `restore_gouda` and reload `$s6` in `present_fb`. |
+| `RAY3D v7` sprites invisible (`sra 8` typo) | `det = -256 * 170`, so `invDet = -385 / 65536` required `sra(..., 16)` instead of `sra(..., 8)`. | Changed camera transform shift to `sra(..., 16)`. |

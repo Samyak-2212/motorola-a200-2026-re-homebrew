@@ -9,18 +9,27 @@ Verified standalone apps, games, and microSD card setup tools for the **Motorola
 ```text
 apps/
 ├── boot_menu/
-│   ├── psram_boot_menu.py     # Universal PSRAM Boot Menu v4 (LATEST — verified live!)
+│   ├── psram_boot_menu.py     # Universal PSRAM Boot Menu v5 (7ms HW OvlLayer0 DMA blit!)
 │   ├── sd_boot_snake.py       # Minimal 1.5 KB SRAM standalone /APPS/SNAKE.BIN bootloader
 │   └── export_app.py          # Exports .BIN + .CFG manifest to apps/sd_card/exports/ (or F:\APPS)
 ├── games/
-│   └── neon_snake/
-│       ├── neon_snake_live.py # Direct USB launch of 60 FPS Neon Snake (0.07s, 122.1s+)
-│       ├── test_gameplay_step.py # Core 0-hazard, zero-divu Neon Snake builder (3,920 B)
-│       └── ram_game.py        # Shared MIPS32 LE assembler, GC9109 init table, 5x7 font
+│   ├── neon_snake/
+│   │   ├── neon_snake_live.py # Direct USB launch of 60 FPS Neon Snake (0.07s, 122.1s+)
+│   │   ├── test_gameplay_step.py # Core 0-hazard, zero-divu Neon Snake builder (3,920 B)
+│   │   └── ram_game.py        # Shared MIPS32 LE assembler, GC9109 init table, 5x7 font
+│   └── ray3d/
+│       └── ray3d.py           # NEON MAZE 3D Raycaster v7 (111 FPS engine, 8 orbs + exit!)
+├── tools/
+│   └── psram_diag/
+│       └── psram_diag.py      # 60 KB (15-cluster) PSRAM diagnostics, splash & CRC self-check
 └── sd_card/
     ├── partition_moto_sd.ps1  # Safety-locked Admin script (P1=MOTO_SAVES, P2=MOTO_APPS)
     ├── sd_partitioner.py      # Offline MBR + FAT16/FAT32 image builder & verifier
     └── exports/
+        ├── PSDIAG.BIN         # Ready-to-copy 61,440 B PSRAM diagnostic app (gitignored)
+        ├── PSDIAG.CFG         # Companion metadata manifest (CRC-32, clusters, load addr)
+        ├── RAY3D.BIN          # Ready-to-copy 27,744 B textured 3D raycaster (gitignored)
+        ├── RAY3D.CFG          # Companion metadata manifest (CRC-32, fb addr, load addr)
         ├── SNAKE.BIN          # Ready-to-copy 3,920 B binary for F:\APPS\
         └── SNAKE.CFG          # Companion metadata manifest (load addr, CRC-32, save path)
 ```
@@ -29,8 +38,8 @@ apps/
 
 ## Quick Start
 
-### 1. Launch Universal PSRAM Boot Menu v4 (Recommended)
-Lives completely inside the clean `3.0 MB` PSRAM heap (`0xA2500000..0xA27FFFFF`), with `8×8` icons, framed cyan/cobalt UI, inlined `GOUDA` SPI, partial 2-row redraw, live dual-partition browsing (`PHONE OS`, `P1:SAVES/`, `P2:APPS/`), and **multi-cluster FAT32 chain loading** (`<= 4 KB` → `0xa1c00800`, `> 4 KB` → `0xA2520000` up to `2.875 MB`).
+### 1. Launch Universal PSRAM Boot Menu v5 (Recommended)
+Lives completely inside the clean `3.0 MB` PSRAM arena (`0xA2500000..0xA27FFFFF`), renders into a `40 KB` framebuffer (`0xA2512000`), and blasts full `128×160` RGB565 frames via **`7 ms` hardware `GOUDA` `OvlLayer0` DMA blit** (`0x80000200`, `div=2`). Includes `8×8` icons, framed cyan/cobalt UI, live dual-partition browsing (`PHONE OS`, `P1:SAVES/`, `P2:APPS/`), and **multi-cluster FAT32 chain loading** (`<= 4 KB` → `0xa1c00800`, `> 4 KB` → `0xA2520000` up to `2.875 MB`).
 
 ```powershell
 # Offline assemble & MIPS-I load-use hazard audit
@@ -52,6 +61,8 @@ uv run --with pyusb --with libusb-package python apps/games/neon_snake/neon_snak
 ### 3. Export Apps to the `MOTO_APPS` microSD Partition (`F:\APPS\`)
 ```powershell
 uv run python apps/boot_menu/export_app.py --out-dir apps/sd_card/exports --copy-to F:\APPS
+uv run python apps/tools/psram_diag/psram_diag.py --out-dir apps/sd_card/exports --copy-to F:\APPS
+uv run python apps/games/ray3d/ray3d.py --out-dir apps/sd_card/exports --copy-to F:\APPS
 ```
 
 ### 4. Dual-Partition a 2 GB microSD Card
