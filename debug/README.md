@@ -15,9 +15,11 @@ Hardware probes and low-level helpers used to bring up **PMU (`V_MMC`)**, **`SDM
 | `probe_sdmmc.py` | Read-only `SDMMC` card-ID & `PMU[0x03]` `V_MMC` sweep probe (`476 B`, `0` hazards). **Verified live:** clearing `PMU[0x03]` bit `6` (`0x0040`) enabled `V_MMC` and returned `CMD8` `ridx=0x8, r7=0x000001AA`. |
 | `probe_sd_mbr.py` | Read-only `SDMMC + IFC DMA` single-sector reader (`932 B`, `0` hazards). **Verified live:** read real `0xAA55` MBR (`P1 LBA=128`, `P2 LBA=2611328`). |
 | `probe_sd_fat32.py` | Read-only `FAT32` path probe (`1,656 B`, `0` hazards) with `SYS_IFC_DISABLE = 0x02` channel release. **Verified live:** `512/512 B` byte-for-byte match of `F:\APPS\SNAKE.BIN`. |
+| `probe_sd_write.py` | Safe 1-sector `SDMMC CMD24` + `IFC DMA TX (0x0E)` write probe (`2,324 B`, `0` hazards). Verifies `MOTO_SAV` magic before writing `/SAVES/RAY3D.SAV` (`LBA 8376`). **Verified live:** `0x5A000000`, `cmd24_resp=0x00000900`, `int_status=0x00000020`, `tc=0`, `verify_match=1`. |
 | `probe_psram_ro.py` | Pure `0x03` read-only `SYS_CTRL` / `EBC` / `MEM_BRIDGE` / `0xA2000000..0xA2100000` snapshot. **Verified live:** proved `0xA2000900..0xA2369820` already holds the retail OS runtime/ISRs out of BootROM. |
 | `probe_psram_heap.py` | Free PSRAM heap (`0xA2500000..0xA27FFFFF`, `3.0 MB`) R/W + direct MIPS32 execute probe. **Verified live:** all offsets `ok=True`, `0xA2500000` returned `0xCAFEBEEF`. |
 | `probe_gouda_speed.py` | Standalone `GOUDA` SPI clock divider (`div=10, 5, 3, 2, 1`) and `OvlLayer0` hardware DMA blit benchmark (`1,860 B`, `0` hazards; dry-run verified; live numbers confirmed via `RAY3D` v1–v6). |
+| `probe_key_lsk.py` | Read-only keypad matrix (`0xa1a05000`/`0x04`) bitmask capture probe over `HOST_USB`. **Verified live:** **`LSK` (top-left) = `KP_L & 0x00000001`**, **`RSK` (top-right) = `KP_L & 0x00000004`**. |
 
 ### Quick Offline Verification
 ```powershell
@@ -57,3 +59,4 @@ These experimental scripts were deleted after diagnosing their exact root causes
 | `HW` blit squeezed full scene into top half + dots below | `gd_ol_stride` (`bits [14:2]`) is in **pixels (halfwords)**, not bytes; `256` stepped 2 rows per scanline. | Use **`0x80000200`** (`stride=128` pixels `<< 2`, `fmt=0`). |
 | Boot Menu v5 powered off when launching `RAY3D` | `restore_gouda` assumed `$s6 == 0xa1a21000`, but `load_chain_and_run` holds the app entry address (`0xA2520000`) in `$s6`, overwriting app code. | Load `0xa1a21000` explicitly into `$t4` inside `restore_gouda` and reload `$s6` in `present_fb`. |
 | `RAY3D v7` sprites invisible (`sra 8` typo) | `det = -256 * 170`, so `invDet = -385 / 65536` required `sra(..., 16)` instead of `sra(..., 8)`. | Changed camera transform shift to `sra(..., 16)`. |
+| `probe_sd_write.py` `[Errno 32] Pipe error` on return | First version returned to `BootROM` without saving/restoring callee-saved `$s0..$s7` (even though `CMD24` itself already succeeded!). | Save/restore `$s0..$s7` + `$ra` on `$sp` in every BootROM-returning probe. |

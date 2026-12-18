@@ -15,22 +15,25 @@ apps/
 ├── games/
 │   ├── neon_snake/
 │   │   ├── neon_snake_live.py # Direct USB launch of 60 FPS Neon Snake (0.07s, 122.1s+)
-│   │   ├── test_gameplay_step.py # Core 0-hazard, zero-divu Neon Snake builder (3,920 B)
+│   │   ├── snake_save_export.py # SD-card NEON SNAKE exporter (11,380 B, v2 6-slot saves, PSRAM)
+│   │   ├── test_gameplay_step.py # Core 0-hazard NEON SNAKE builder (grid, BND/INF, E/M/H, 4-screen UI, LSK/RSK)
 │   │   └── ram_game.py        # Shared MIPS32 LE assembler, GC9109 init table, 5x7 font
 │   └── ray3d/
-│       └── ray3d.py           # NEON MAZE 3D Raycaster v7 (111 FPS engine, 8 orbs + exit!)
+│       └── ray3d.py           # NEON MAZE 3D Raycaster v8 (111 FPS engine, 8 orbs, exit & RAY3D.SAV!)
 ├── tools/
 │   └── psram_diag/
 │       └── psram_diag.py      # 60 KB (15-cluster) PSRAM diagnostics, splash & CRC self-check
 └── sd_card/
+    ├── init_saves.py          # Creates & inspects preallocated 512 B MOTO_SAV files for E:\SAVES\
     ├── partition_moto_sd.ps1  # Safety-locked Admin script (P1=MOTO_SAVES, P2=MOTO_APPS)
     ├── sd_partitioner.py      # Offline MBR + FAT16/FAT32 image builder & verifier
     └── exports/
+        ├── saves/             # Preallocated RAY3D.SAV & SNAKE.SAV templates (512 B each)
         ├── PSDIAG.BIN         # Ready-to-copy 61,440 B PSRAM diagnostic app (gitignored)
         ├── PSDIAG.CFG         # Companion metadata manifest (CRC-32, clusters, load addr)
-        ├── RAY3D.BIN          # Ready-to-copy 27,744 B textured 3D raycaster (gitignored)
+        ├── RAY3D.BIN          # Ready-to-copy 37,124 B textured 3D raycaster (gitignored)
         ├── RAY3D.CFG          # Companion metadata manifest (CRC-32, fb addr, load addr)
-        ├── SNAKE.BIN          # Ready-to-copy 3,920 B binary for F:\APPS\
+        ├── SNAKE.BIN          # Ready-to-copy 11,380 B SD-card NEON SNAKE (gitignored)
         └── SNAKE.CFG          # Companion metadata manifest (load addr, CRC-32, save path)
 ```
 
@@ -60,7 +63,7 @@ uv run --with pyusb --with libusb-package python apps/games/neon_snake/neon_snak
 
 ### 3. Export Apps to the `MOTO_APPS` microSD Partition (`F:\APPS\`)
 ```powershell
-uv run python apps/boot_menu/export_app.py --out-dir apps/sd_card/exports --copy-to F:\APPS
+uv run python apps/games/neon_snake/snake_save_export.py --out-dir apps/sd_card/exports --copy-to F:\APPS
 uv run python apps/tools/psram_diag/psram_diag.py --out-dir apps/sd_card/exports --copy-to F:\APPS
 uv run python apps/games/ray3d/ray3d.py --out-dir apps/sd_card/exports --copy-to F:\APPS
 ```

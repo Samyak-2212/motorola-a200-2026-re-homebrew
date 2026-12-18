@@ -66,16 +66,20 @@ lh   = lambda rt, off, rs: i_type(0x21, rs, rt, off)
 # Memory Map
 # =============================================================================
 LOAD_ADDR      = 0xA2520000
-CODE_FILE_OFF  = 0x00000040
+SAVE_IO_OFF    = 0x00000040    # Cold SD save helper in PSRAM (up to ~4 KB)
+SAVE_IO_BASE   = LOAD_ADDR + SAVE_IO_OFF
+CODE_FILE_OFF  = 0x00001000    # Hot SRAM code payload (copied to 0xA1C00800)
 SRAM_CODE_BASE = 0xA1C00800
 SRAM_CODE_MAX  = 0x00001800    # 6,144 B
-DATA_FILE_OFF  = 0x00002000
+DATA_FILE_OFF  = 0x00003000
 DATA_ADDR      = LOAD_ADDR + DATA_FILE_OFF
 
 FB0_ADDR       = 0xA2540000
 FB1_ADDR       = 0xA2550000
 ST_BASE        = 0xA2560000
 ZBUF_ADDR      = 0xA2560200    # 128 x u16 perpendicular wall depths (256 B)
+SAVE_BUF       = 0xA2560400    # 512 B active RAY3D.SAV sector buffer
+SAVE_VRF       = 0xA2560600    # 512 B CMD17 readback verify buffer
 MENU_BASE      = 0xA2500000
 MENU_SIG       = 0x3C17A251
 
@@ -122,6 +126,13 @@ ST_SPR_BASE    = 0xA4
 ST_WIN_LOCK    = 0xA8   # prevents accidental OK skip immediately on win
 ST_BOB_Y       = 0xAC
 ST_LAST_TICK   = 0xB0
+ST_SAVE_LBA    = 0xB4   # 0 = unavailable, else LBA of P1:/SAVES/RAY3D.SAV
+ST_SD_HC       = 0xB8   # SDHC flag
+ST_BEST_S      = 0xBC   # saved best completion time (seconds; 999 = unset)
+ST_WINS        = 0xC0   # total wins counter
+ST_SAVE_ST     = 0xC4   # 0=none, 1=SAVED!, 2=NEW BEST!, 3=SAVE ERR
+ST_SAVE_SPC    = 0xC8
+ST_SAVE_DLBA   = 0xCC
 
 SCR_W, SCR_H, VP_H, TEX_S, SPR_S = 128, 160, 128, 32, 16
 
@@ -335,10 +346,285 @@ def build_data_section(data_base: int = DATA_ADDR) -> tuple[bytes, dict[str, int
     put("t_wtm",  enc("TIME:"))
     put("t_ws",   enc("S"))
     put("t_wok",  enc("OK: REPLAY"))
+    put("t_best", enc("BEST:"))
+    put("t_sav0", enc("NO SAVE"))
+    put("t_sav1", enc("SAVED!"))
+    put("t_sav2", enc("NEW BEST!"))
+    put("t_sav3", enc("SAVE ERR"))
+    put("sav_lbls", struct.pack("<4I", sym["t_sav0"], sym["t_sav1"], sym["t_sav2"], sym["t_sav3"]))
+    put("sav_cols", struct.pack("<4I", 0x9E79, 0x07E0, 0xFFE0, 0xF800))
+    put("nm_saves", b"SAVES      ")
+    put("nm_ray",   b"RAY3D   SAV")
     put("orb_spr",    orb_spr)
     put("portal_spr", portal_spr)
     put("tex_data",   tex_blob)
     return bytes(buf), sym
+
+
+def build_save_io(S: dict[str, int], base: int = SAVE_IO_BASE) -> bytes:
+    """Cold SDMMC P1:/SAVES/RAY3D.SAV helper living in PSRAM @ 0xA2520040.
+    Entry dispatch:
+      $a0 = 0 -> load_save()   (walks MBR -> P1 -> /SAVES/RAY3D.SAV, loads BEST/WINS)
+      $a0 = 1 -> commit_save() (updates LAST/WINS/BEST + ASCII text + FNV chk, CMD24 + verify!)
+    Zero SRAM cost, zero 111 FPS impact!
+    """
+    ops = [
+        addiu(R_SP, R_SP, -40),
+        sw(R_RA, 36, R_SP), sw(R_S7, 32, R_SP), sw(R_S6, 28, R_SP), sw(R_S5, 24, R_SP),
+        sw(R_S4, 20, R_SP), sw(R_S3, 16, R_SP), sw(R_S2, 12, R_SP), sw(R_S1, 8, R_SP), sw(R_S0, 4, R_SP),
+        *li32(R_S7, ST_BASE),
+        *li32(R_S1, 0xa1a17000),
+        bne(R_A0, R_ZERO, "do_commit"), NOP,
+
+        # --- LOAD SAVE (runs once on game start) ---
+        sw(R_ZERO, ST_SAVE_LBA, R_S7),
+        ori(R_T0, R_ZERO, 999), sw(R_T0, ST_BEST_S, R_S7),
+        sw(R_ZERO, ST_WINS, R_S7),
+        sw(R_ZERO, ST_SAVE_ST, R_S7),
+
+        # Ensure SDMMC clock & card are ready (safe even if Boot Menu v5 already ran!)
+        *li32(R_S0, 0xa1a00000),
+        *li32(R_T0, 0x00A50001), sw(R_T0, 0x00, R_S0),
+        *li32(R_T0, 0x02000000), sw(R_T0, 0x08, R_S0),
+        ori(R_T0, R_ZERO, 0x20), sw(R_T0, 0x24, R_S0),
+        lw(R_T1, 0x20, R_S0), NOP, *li32(R_T2, 0xFFFFFFDF), and_(R_T1, R_T1, R_T2), sw(R_T1, 0x20, R_S0),
+        *li32(R_T0, 0x00A50000), sw(R_T0, 0x00, R_S0),
+
+        ori(R_T0, R_ZERO, 0x01), sw(R_T0, 0x00, R_S1),
+        sw(R_ZERO, 0x834, R_S1),
+        ori(R_T0, R_ZERO, 0x7F), sw(R_T0, 0x83c, R_S1),
+        ori(R_T0, R_ZERO, 0x10), sw(R_T0, 0x840, R_S1),
+        ori(R_T0, R_ZERO, 0x01), sw(R_T0, 0x824, R_S1),
+        ori(R_T0, R_ZERO, 0xFF), sw(R_T0, 0x838, R_S1),
+        ori(R_A0, R_ZERO, 10), jal_("delay_ms"), NOP,
+        ori(R_A0, R_ZERO, 0), addu(R_A1, R_ZERO, R_ZERO), ori(R_A2, R_ZERO, 0x01), jal_("cmd"), NOP,
+        ori(R_A0, R_ZERO, 10), jal_("delay_ms"), NOP,
+        ori(R_A0, R_ZERO, 8), *li32(R_A1, 0x000001AA), ori(R_A2, R_ZERO, 0x11), jal_("cmd"), NOP,
+        ori(R_S2, R_ZERO, 0), ori(R_S6, R_ZERO, 0),
+        "ac_lp",
+        *li32(R_T0, 0xa1a02008), ori(R_T1, R_ZERO, 0x10), sw(R_T1, 0, R_T0),
+        addiu(R_S2, R_S2, 1), ori(R_T0, R_ZERO, 48), beq(R_S2, R_T0, "ac_dn"), NOP,
+        ori(R_A0, R_ZERO, 55), addu(R_A1, R_ZERO, R_ZERO), ori(R_A2, R_ZERO, 0x11), jal_("cmd"), NOP,
+        ori(R_A0, R_ZERO, 41), *li32(R_A1, 0x40FF8000), ori(R_A2, R_ZERO, 0x11), jal_("cmd"), NOP,
+        lw(R_S6, 0x814, R_S1), NOP,
+        *li32(R_T1, 0x80000000), and_(R_T0, R_S6, R_T1), bne(R_T0, R_ZERO, "ac_dn"), NOP,
+        ori(R_A0, R_ZERO, 10), jal_("delay_ms"), NOP, j_("ac_lp"), NOP,
+        "ac_dn",
+        *li32(R_T1, 0x40000000), and_(R_S6, R_S6, R_T1), sw(R_S6, ST_SD_HC, R_S7),
+        ori(R_A0, R_ZERO, 2), addu(R_A1, R_ZERO, R_ZERO), ori(R_A2, R_ZERO, 0x51), jal_("cmd"), NOP,
+        ori(R_A0, R_ZERO, 3), addu(R_A1, R_ZERO, R_ZERO), ori(R_A2, R_ZERO, 0x11), jal_("cmd"), NOP,
+        lw(R_S3, 0x814, R_S1), NOP, *li32(R_T0, 0xFFFF0000), and_(R_S3, R_S3, R_T0),
+        ori(R_A0, R_ZERO, 7), addu(R_A1, R_S3, R_ZERO), ori(R_A2, R_ZERO, 0x11), jal_("cmd"), NOP,
+        ori(R_A0, R_ZERO, 16), ori(R_A1, R_ZERO, 512), ori(R_A2, R_ZERO, 0x11), jal_("cmd"), NOP,
+        ori(R_T0, R_ZERO, 0x08), sw(R_T0, 0x83c, R_S1),
+
+        # Walk MBR -> P1 -> /SAVES -> RAY3D.SAV
+        addu(R_A0, R_ZERO, R_ZERO), *li32(R_A1, SAVE_BUF), jal_("rsec"), NOP,
+        *li32(R_S0, SAVE_BUF), addiu(R_A0, R_S0, 0x1FE), jal_("u16"), NOP,
+        *li32(R_T0, 0xAA55), bne(R_V0, R_T0, "io_ret"), NOP,
+        addiu(R_A0, R_S0, 0x1C6), jal_("u32"), NOP, addu(R_S2, R_V0, R_ZERO),
+        beq(R_S2, R_ZERO, "io_ret"), NOP,
+
+        addu(R_A0, R_S2, R_ZERO), *li32(R_A1, SAVE_BUF), jal_("rsec"), NOP,
+        *li32(R_S0, SAVE_BUF), lbu(R_S4, 0x0D, R_S0), NOP, sw(R_S4, ST_SAVE_SPC, R_S7),
+        addiu(R_A0, R_S0, 0x0E), jal_("u16"), NOP, addu(R_S5, R_S2, R_V0),
+        lbu(R_S3, 0x10, R_S0), NOP,
+        addiu(R_A0, R_S0, 0x24), jal_("u32"), NOP,
+        "nf", beq(R_S3, R_ZERO, "nfd"), NOP, addu(R_S5, R_S5, R_V0), addiu(R_S3, R_S3, -1), j_("nf"), NOP,
+        "nfd", sw(R_S5, ST_SAVE_DLBA, R_S7),
+        addiu(R_A0, R_S0, 0x2C), jal_("u32"), NOP,
+
+        addu(R_A0, R_V0, R_ZERO), jal_("cl2l"), NOP,
+        addu(R_A0, R_V0, R_ZERO), *li32(R_A1, SAVE_BUF), jal_("rsec"), NOP,
+        *li32(R_A0, SAVE_BUF), *li32(R_A1, S["nm_saves"]), jal_("find_ent"), NOP,
+        beq(R_V0, R_ZERO, "io_ret"), NOP,
+
+        addu(R_A0, R_V0, R_ZERO), jal_("cl2l"), NOP,
+        addu(R_A0, R_V0, R_ZERO), *li32(R_A1, SAVE_BUF), jal_("rsec"), NOP,
+        *li32(R_A0, SAVE_BUF), *li32(R_A1, S["nm_ray"]), jal_("find_ent"), NOP,
+        beq(R_V0, R_ZERO, "io_ret"), NOP,
+
+        addu(R_A0, R_V0, R_ZERO), jal_("cl2l"), NOP,
+        addu(R_S2, R_V0, R_ZERO),
+        addu(R_A0, R_S2, R_ZERO), *li32(R_A1, SAVE_BUF), jal_("rsec"), NOP,
+        # Verify 'MOTO_SAV' magic!
+        *li32(R_S0, SAVE_BUF),
+        lw(R_T0, 0, R_S0), lw(R_T1, 4, R_S0), NOP,
+        *li32(R_T2, 0x4F544F4D), bne(R_T0, R_T2, "io_ret"), NOP,
+        *li32(R_T2, 0x5641535F), bne(R_T1, R_T2, "io_ret"), NOP,
+        # Cache save_lba, load best_s & wins!
+        sw(R_S2, ST_SAVE_LBA, R_S7),
+        lw(R_T0, 0x0C, R_S0), lw(R_T1, 0x14, R_S0), NOP,
+        sw(R_T0, ST_BEST_S, R_S7),
+        sw(R_T1, ST_WINS, R_S7),
+        j_("io_ret"), NOP,
+
+        # --- COMMIT SAVE (runs once on YOU WIN!) ---
+        "do_commit",
+        lw(R_S2, ST_SAVE_LBA, R_S7), NOP,
+        bne(R_S2, R_ZERO, "cm_go"), NOP,
+        sw(R_ZERO, ST_SAVE_ST, R_S7), j_("io_ret"), NOP,
+
+        "cm_go",
+        *li32(R_S0, SAVE_BUF),
+        # Re-read sector and double-check MOTO_SAV magic before writing!
+        addu(R_A0, R_S2, R_ZERO), addu(R_A1, R_S0, R_ZERO), jal_("rsec"), NOP,
+        lw(R_T0, 0, R_S0), lw(R_T1, 4, R_S0), NOP,
+        *li32(R_T2, 0x4F544F4D), bne(R_T0, R_T2, "cm_err"), NOP,
+        *li32(R_T2, 0x5641535F), bne(R_T1, R_T2, "cm_err"), NOP,
+
+        # Update last_s, wins, best_s!
+        lw(R_S3, ST_ELAPSED_S, R_S7), lw(R_S4, ST_BEST_S, R_S7), lw(R_S5, ST_WINS, R_S7), NOP,
+        addiu(R_S5, R_S5, 1),
+        ori(R_S6, R_ZERO, 1),  # 1 = SAVED!
+        sltu(R_T0, R_S3, R_S4), beq(R_T0, R_ZERO, "cm_nb"), NOP,
+        addu(R_S4, R_S3, R_ZERO),
+        ori(R_S6, R_ZERO, 2),  # 2 = NEW BEST!
+        "cm_nb",
+        sw(R_S4, ST_BEST_S, R_S7), sw(R_S5, ST_WINS, R_S7),
+        ori(R_T0, R_ZERO, 1), sw(R_T0, 0x08, R_S0),  # version=1
+        sw(R_S4, 0x0C, R_S0), sw(R_S3, 0x10, R_S0), sw(R_S5, 0x14, R_S0),
+
+        # Compute FNV-1a checksum over bytes [0..23] -> store at [0x18]
+        *li32(R_T0, 0x811C9DC5), addu(R_T1, R_S0, R_ZERO), ori(R_T2, R_ZERO, 24),
+        "fnv_lp",
+        beq(R_T2, R_ZERO, "fnv_dn"), NOP,
+        lbu(R_T3, 0, R_T1), NOP, xor_(R_T0, R_T0, R_T3),
+        *li32(R_T3, 0x01000193), mult(R_T0, R_T3), mflo(R_T0),
+        addiu(R_T1, R_T1, 1), addiu(R_T2, R_T2, -1), j_("fnv_lp"), NOP,
+        "fnv_dn", sw(R_T0, 0x18, R_S0),
+
+        # Update human-readable ASCII line at offset 0x20:
+        # "NEON MAZE BEST=XXXS LAST=XXXS WINS=XXX\r\n"
+        addu(R_A0, R_S4, R_ZERO), addiu(R_A1, R_S0, 0x2F), jal_("fmt3"), NOP,
+        addu(R_A0, R_S3, R_ZERO), addiu(R_A1, R_S0, 0x39), jal_("fmt3"), NOP,
+        addu(R_A0, R_S5, R_ZERO), addiu(R_A1, R_S0, 0x43), jal_("fmt3"), NOP,
+
+        # Write via verified CMD24 + IFC TX (0x0E), wait 30ms, read back & verify!
+        addu(R_A0, R_S2, R_ZERO), addu(R_A1, R_S0, R_ZERO), jal_("wsec"), NOP,
+        ori(R_A0, R_ZERO, 30), jal_("delay_ms"), NOP,
+        addu(R_A0, R_S2, R_ZERO), *li32(R_A1, SAVE_VRF), jal_("rsec"), NOP,
+        *li32(R_T0, SAVE_VRF), lw(R_T1, 0x0C, R_T0), lw(R_T2, 0x18, R_T0), NOP,
+        lw(R_T3, 0x0C, R_S0), lw(R_T4, 0x18, R_S0), NOP,
+        bne(R_T1, R_T3, "cm_err"), NOP,
+        bne(R_T2, R_T4, "cm_err"), NOP,
+        sw(R_S6, ST_SAVE_ST, R_S7),
+        j_("io_ret"), NOP,
+
+        "cm_err",
+        ori(R_T0, R_ZERO, 3), sw(R_T0, ST_SAVE_ST, R_S7),
+
+        "io_ret",
+        lw(R_S0, 4, R_SP), lw(R_S1, 8, R_SP), lw(R_S2, 12, R_SP), lw(R_S3, 16, R_SP),
+        lw(R_S4, 20, R_SP), lw(R_S5, 24, R_SP), lw(R_S6, 28, R_SP), lw(R_S7, 32, R_SP),
+        lw(R_RA, 36, R_SP), addiu(R_SP, R_SP, 40), jr_ra(), NOP,
+
+        # fmt3(a0=val 0..999, a1=dst_ptr) writes 3 ASCII digits
+        "fmt3",
+        ori(R_T0, R_ZERO, 999), sltu(R_T1, R_T0, R_A0), beq(R_T1, R_ZERO, "f3_ok"), NOP, addu(R_A0, R_T0, R_ZERO),
+        "f3_ok",
+        ori(R_T0, R_ZERO, 0), ori(R_T1, R_ZERO, 100),
+        "f3_h", sltu(R_T2, R_A0, R_T1), bne(R_T2, R_ZERO, "f3_hd"), NOP, subu(R_A0, R_A0, R_T1), addiu(R_T0, R_T0, 1), j_("f3_h"), NOP,
+        "f3_hd", addiu(R_T0, R_T0, ord('0')), sb(R_T0, 0, R_A1),
+        ori(R_T0, R_ZERO, 0), ori(R_T1, R_ZERO, 10),
+        "f3_t", sltu(R_T2, R_A0, R_T1), bne(R_T2, R_ZERO, "f3_td"), NOP, subu(R_A0, R_A0, R_T1), addiu(R_T0, R_T0, 1), j_("f3_t"), NOP,
+        "f3_td", addiu(R_T0, R_T0, ord('0')), sb(R_T0, 1, R_A1),
+        addiu(R_A0, R_A0, ord('0')), sb(R_A0, 2, R_A1),
+        jr_ra(), NOP,
+
+        "find_ent",
+        addiu(R_SP, R_SP, -8), sw(R_RA, 4, R_SP), ori(R_T5, R_ZERO, 16),
+        "fe_lp", beq(R_T5, R_ZERO, "fe_no"), NOP,
+        lbu(R_T0, 0, R_A0), NOP, beq(R_T0, R_ZERO, "fe_no"), NOP,
+        ori(R_T1, R_ZERO, 0xE5), beq(R_T0, R_T1, "fe_nx"), NOP,
+        ori(R_T6, R_ZERO, 0),
+        "fe_cm", ori(R_T1, R_ZERO, 11), beq(R_T6, R_T1, "fe_hit"), NOP,
+        addu(R_T2, R_A0, R_T6), addu(R_T3, R_A1, R_T6),
+        lbu(R_T0, 0, R_T2), lbu(R_T1, 0, R_T3), NOP,
+        bne(R_T0, R_T1, "fe_nx"), NOP, addiu(R_T6, R_T6, 1), j_("fe_cm"), NOP,
+        "fe_nx", addiu(R_A0, R_A0, 32), addiu(R_T5, R_T5, -1), j_("fe_lp"), NOP,
+        "fe_hit",
+        addiu(R_T0, R_A0, 20), lbu(R_T1, 0, R_T0), lbu(R_T2, 1, R_T0), NOP,
+        sll(R_T2, R_T2, 8), or_(R_T1, R_T1, R_T2), sll(R_T6, R_T1, 16),
+        addiu(R_T0, R_A0, 26), lbu(R_T1, 0, R_T0), lbu(R_T2, 1, R_T0), NOP,
+        sll(R_T2, R_T2, 8), or_(R_T1, R_T1, R_T2), or_(R_V0, R_T6, R_T1),
+        lw(R_RA, 4, R_SP), addiu(R_SP, R_SP, 8), jr_ra(), NOP,
+        "fe_no", ori(R_V0, R_ZERO, 0), lw(R_RA, 4, R_SP), addiu(R_SP, R_SP, 8), jr_ra(), NOP,
+
+        "cl2l",
+        lw(R_T1, ST_SAVE_SPC, R_S7), lw(R_V0, ST_SAVE_DLBA, R_S7), NOP, addiu(R_T0, R_A0, -2),
+        "cm", beq(R_T1, R_ZERO, "cd2"), NOP, addu(R_V0, R_V0, R_T0), addiu(R_T1, R_T1, -1), j_("cm"), NOP,
+        "cd2", jr_ra(), NOP,
+
+        "u16", lbu(R_V0, 0, R_A0), lbu(R_T2, 1, R_A0), NOP, sll(R_T2, R_T2, 8), or_(R_V0, R_V0, R_T2), jr_ra(), NOP,
+        "u32",
+        lbu(R_V0, 0, R_A0), lbu(R_T2, 1, R_A0), lbu(R_T3, 2, R_A0), lbu(R_T4, 3, R_A0), NOP,
+        sll(R_T2, R_T2, 8), sll(R_T3, R_T3, 16), sll(R_T4, R_T4, 24),
+        or_(R_V0, R_V0, R_T2), or_(R_V0, R_V0, R_T3), or_(R_V0, R_V0, R_T4), jr_ra(), NOP,
+
+        "rsec",
+        addiu(R_SP, R_SP, -12), sw(R_RA, 8, R_SP), sw(R_S0, 4, R_SP),
+        lw(R_T0, ST_SD_HC, R_S7), NOP, bne(R_T0, R_ZERO, "rsh"), NOP, sll(R_A0, R_A0, 9),
+        "rsh",
+        ori(R_T0, R_ZERO, 0xFF), sw(R_T0, 0x838, R_S1),
+        ori(R_T0, R_ZERO, 1),    sw(R_T0, 0x82c, R_S1),
+        ori(R_T0, R_ZERO, 9),    sw(R_T0, 0x828, R_S1),
+        ori(R_T0, R_ZERO, 9),    sw(R_T0, 0x000, R_S1),
+        *li32(R_T0, 0xa1a09000), lw(R_T1, 0, R_T0), NOP, andi(R_T1, R_T1, 0x0F),
+        addiu(R_T2, R_T1, 1), sll(R_T2, R_T2, 4), addu(R_S0, R_T0, R_T2),
+        sw(R_ZERO, 0x0c, R_S0),
+        *li32(R_T2, 0x00000F25), sw(R_T2, 0x00, R_S0),
+        *li32(R_T2, 0x01FFFFFF), and_(R_T2, R_A1, R_T2), sw(R_T2, 0x08, R_S0),
+        ori(R_T2, R_ZERO, 512), sw(R_T2, 0x0c, R_S0),
+        addu(R_A1, R_A0, R_ZERO), ori(R_A0, R_ZERO, 17), *li32(R_A2, 0x0111), jal_("cmd"), NOP,
+        *li32(R_T3, 0x00040000),
+        "rsw", lw(R_T2, 0x0c, R_S0), NOP, beq(R_T2, R_ZERO, "rsd"), NOP,
+        addiu(R_T3, R_T3, -1), bne(R_T3, R_ZERO, "rsw"), NOP,
+        "rsd",
+        ori(R_T0, R_ZERO, 0x02), sw(R_T0, 0x00, R_S0),
+        ori(R_T0, R_ZERO, 1), sw(R_T0, 0x000, R_S1),
+        lw(R_S0, 4, R_SP), lw(R_RA, 8, R_SP), addiu(R_SP, R_SP, 12), jr_ra(), NOP,
+
+        "wsec",
+        addiu(R_SP, R_SP, -12), sw(R_RA, 8, R_SP), sw(R_S0, 4, R_SP),
+        lw(R_T0, ST_SD_HC, R_S7), NOP, bne(R_T0, R_ZERO, "wsh"), NOP, sll(R_A0, R_A0, 9),
+        "wsh",
+        ori(R_T0, R_ZERO, 0xFF), sw(R_T0, 0x838, R_S1),
+        ori(R_T0, R_ZERO, 1),    sw(R_T0, 0x82c, R_S1),
+        ori(R_T0, R_ZERO, 9),    sw(R_T0, 0x828, R_S1),
+        ori(R_T0, R_ZERO, 9),    sw(R_T0, 0x000, R_S1),
+        *li32(R_T0, 0xa1a09000), lw(R_T1, 0, R_T0), NOP, andi(R_T1, R_T1, 0x0F),
+        addiu(R_T2, R_T1, 1), sll(R_T2, R_T2, 4), addu(R_S0, R_T0, R_T2),
+        sw(R_ZERO, 0x0c, R_S0),
+        *li32(R_T2, 0x00000E25), sw(R_T2, 0x00, R_S0),  # SDMMC_TX = 0x0E!
+        *li32(R_T2, 0x01FFFFFF), and_(R_T2, R_A1, R_T2), sw(R_T2, 0x08, R_S0),
+        ori(R_T2, R_ZERO, 512), sw(R_T2, 0x0c, R_S0),
+        addu(R_A1, R_A0, R_ZERO), ori(R_A0, R_ZERO, 24), *li32(R_A2, 0x0311), jal_("cmd"), NOP,
+        *li32(R_T3, 0x00080000),
+        "wsw", lw(R_T2, 0x0c, R_S0), NOP, beq(R_T2, R_ZERO, "wsd"), NOP,
+        addiu(R_T3, R_T3, -1), bne(R_T3, R_ZERO, "wsw"), NOP,
+        "wsd",
+        *li32(R_T3, 0x00080000),
+        "wbz", lw(R_T2, 0x804, R_S1), NOP, andi(R_T2, R_T2, 0x03),
+        beq(R_T2, R_ZERO, "wbd"), NOP, addiu(R_T3, R_T3, -1), bne(R_T3, R_ZERO, "wbz"), NOP,
+        "wbd",
+        ori(R_T0, R_ZERO, 0x02), sw(R_T0, 0x00, R_S0),
+        ori(R_T0, R_ZERO, 1), sw(R_T0, 0x000, R_S1),
+        lw(R_S0, 4, R_SP), lw(R_RA, 8, R_SP), addiu(R_SP, R_SP, 12), jr_ra(), NOP,
+
+        "cmd",
+        sw(R_A0, 0x808, R_S1), sw(R_A1, 0x80c, R_S1), sw(R_A2, 0x800, R_S1),
+        *li32(R_T3, 0x00020000),
+        "cw", lw(R_T2, 0x804, R_S1), NOP, andi(R_T2, R_T2, 0x01),
+        beq(R_T2, R_ZERO, "cd"), NOP, addiu(R_T3, R_T3, -1), bne(R_T3, R_ZERO, "cw"), NOP,
+        "cd", jr_ra(), NOP,
+
+        "delay_ms",
+        *li32(R_T2, 0xa1a02014), lw(R_T3, 0, R_T2), NOP, sll(R_T4, R_A0, 4),
+        "dl_lp", lw(R_T0, 0, R_T2), NOP, subu(R_T0, R_T0, R_T3), sltu(R_T0, R_T0, R_T4),
+        bne(R_T0, R_ZERO, "dl_lp"), NOP, jr_ra(), NOP,
+    ]
+    return assemble(ops, base=base)
 
 
 def build_ray3d_v7() -> tuple[bytes, int, int, int]:
@@ -363,14 +649,10 @@ def build_ray3d_v7() -> tuple[bytes, int, int, int]:
         *li32(R_T0, FB0_ADDR), sw(R_T0, ST_CUR_FB, R_S7),
 
         # Reset & init GC9109 LCD
-        *li32(R_S0, 0xa1a03000), ori(R_S1, R_ZERO, 0x04),
-        sw(R_S1, 0x14, R_S0), ori(R_A0, R_ZERO, 5), jal_("delay_ms"), NOP,
-        sw(R_S1, 0x10, R_S0), ori(R_A0, R_ZERO, 20), jal_("delay_ms"), NOP,
         *li32(R_S6, 0xa1a21000),
         *li32(R_T0, 0x00040101), sw(R_T0, 0x90, R_S6),
         *li32(R_T0, 0x00000060), sw(R_T0, 0x7c, R_S6),
-        sw(R_ZERO, 0x84, R_S6),
-        sw(R_ZERO, 0x1c, R_S6), sw(R_ZERO, 0x40, R_S6),
+        sw(R_ZERO, 0x84, R_S6), sw(R_ZERO, 0x1c, R_S6), sw(R_ZERO, 0x40, R_S6),
         sw(R_ZERO, 0x54, R_S6), sw(R_ZERO, 0x68, R_S6),
         *li32(R_S0, S["init_data"]),
         "ilp",
@@ -387,23 +669,21 @@ def build_ray3d_v7() -> tuple[bytes, int, int, int]:
         sw(R_ZERO, 0x10, R_T0), ori(R_T1, R_ZERO, 1), sw(R_T1, 0x18, R_T0),
         *li32(R_T1, 0xFFFF0001), sw(R_T1, 0x0c, R_T0),
 
+        # Load persistent save from P1:/SAVES/RAY3D.SAV (runs once in PSRAM!)
+        ori(R_A0, R_ZERO, 0), *li32(R_T9, SAVE_IO_BASE),
+        r_type(R_T9, 0, R_RA, 0, 0x09), NOP,  # jalr $t9
+
         # Reset game state
         "reset_game",
-        ori(R_T0, R_ZERO, 640), sw(R_T0, ST_PX, R_S7),
-        ori(R_T0, R_ZERO, 640), sw(R_T0, ST_PY, R_S7),
-        ori(R_T0, R_ZERO, 0),   sw(R_T0, ST_ANG, R_S7),
+        ori(R_T0, R_ZERO, 640), sw(R_T0, ST_PX, R_S7), sw(R_T0, ST_PY, R_S7),
         ori(R_T0, R_ZERO, 0xFF), sw(R_T0, ST_ORB_MASK, R_S7),
-        sw(R_ZERO, ST_ORBS_GOT, R_S7),
-        sw(R_ZERO, ST_GAME_STATE, R_S7),
-        sw(R_ZERO, ST_MOVE_ACC, R_S7),
-        sw(R_ZERO, ST_TURN_ACC, R_S7),
-        sw(R_ZERO, ST_FLASH_MS, R_S7),
-        sw(R_ZERO, ST_ELAPSED_S, R_S7),
-        sw(R_ZERO, ST_FPS, R_S7),
+        sw(R_ZERO, ST_ANG, R_S7), sw(R_ZERO, ST_ORBS_GOT, R_S7),
+        sw(R_ZERO, ST_GAME_STATE, R_S7), sw(R_ZERO, ST_MOVE_ACC, R_S7),
+        sw(R_ZERO, ST_TURN_ACC, R_S7), sw(R_ZERO, ST_FLASH_MS, R_S7),
+        sw(R_ZERO, ST_ELAPSED_S, R_S7), sw(R_ZERO, ST_FPS, R_S7),
         sw(R_ZERO, ST_WIN_LOCK, R_S7),
         *li32(R_T0, 0xa1a02014), lw(R_T1, 0, R_T0), NOP,
-        sw(R_T1, ST_RUN_T0, R_S7),
-        sw(R_T1, ST_LAST_TICK, R_S7),
+        sw(R_T1, ST_RUN_T0, R_S7), sw(R_T1, ST_LAST_TICK, R_S7),
 
         # =====================================================================
         # MAIN LOOP (zero-wait-state internal SRAM @ 0xA1C00800!)
@@ -562,6 +842,9 @@ def build_ray3d_v7() -> tuple[bytes, int, int, int]:
         slt(R_T6, R_T5, R_ZERO), beq(R_T6, R_ZERO, "ey_a"), NOP, subu(R_T5, R_ZERO, R_T5),
         "ey_a", ori(R_T6, R_ZERO, 150), sltu(R_T6, R_T5, R_T6), beq(R_T6, R_ZERO, "mv_ok"), NOP,
         ori(R_T0, R_ZERO, 1), sw(R_T0, ST_GAME_STATE, R_S7), sw(R_T0, ST_WIN_LOCK, R_S7),
+        # Persist best time & win count directly to P1:/SAVES/RAY3D.SAV via CMD24!
+        ori(R_A0, R_ZERO, 1), *li32(R_T9, SAVE_IO_BASE),
+        r_type(R_T9, 0, R_RA, 0, 0x09), NOP,  # jalr $t9
 
         # OK / 5 edge: cycle DBL -> SYN
         "mv_ok",
@@ -851,9 +1134,8 @@ def build_ray3d_v7() -> tuple[bytes, int, int, int]:
         # =====================================================================
         "render_hud",
         addiu(R_SP, R_SP, -8), sw(R_RA, 4, R_SP),
-        lw(R_S5, ST_CUR_FB, R_S7), NOP,
-        # Flash cyan divider line on orb pickup!
-        *li32(R_T0, 128 * 256), addu(R_T0, R_S5, R_T0),
+        lw(R_S5, ST_CUR_FB, R_S7), *li32(R_T0, 128 * 256),
+        addu(R_T0, R_S5, R_T0),
         lw(R_T3, ST_FLASH_MS, R_S7), NOP,
         beq(R_T3, R_ZERO, "hd_nrm"), NOP, *li32(R_T1, 0xFFE0FFE0), j_("hd_lgo"), NOP,
         "hd_nrm", *li32(R_T1, 0x07FF07FF),
@@ -903,14 +1185,14 @@ def build_ray3d_v7() -> tuple[bytes, int, int, int]:
         *li32(R_T3, 0xFFFF), sh(R_T3, 0, R_T1), sh(R_T3, 2, R_T1), sh(R_T3, 256, R_T1), sh(R_T3, 258, R_T1),
 
         # Row 1: ORB:X/8 or GO EXIT!
-        lw(R_T0, ST_ORBS_GOT, R_S7), NOP, ori(R_T1, R_ZERO, NUM_ORBS), bne(R_T0, R_T1, "hd_orb"), NOP,
+        lw(R_T0, ST_ORBS_GOT, R_S7), ori(R_T1, R_ZERO, NUM_ORBS), bne(R_T0, R_T1, "hd_orb"), NOP,
         ori(R_A0, R_ZERO, 38), ori(R_A1, R_ZERO, 132), *li32(R_A2, S["t_exit"]), *li32(R_T0, 0x07E0),
         jal_("fb_text"), NOP, j_("hd_r2"), NOP,
         "hd_orb",
         ori(R_A0, R_ZERO, 38), ori(R_A1, R_ZERO, 132), *li32(R_A2, S["t_orb"]), *li32(R_T0, 0xFFE0),
         jal_("fb_text"), NOP,
-        ori(R_A0, R_ZERO, 62), ori(R_A1, R_ZERO, 132), lw(R_A2, ST_ORBS_GOT, R_S7), NOP,
-        *li32(R_T0, 0xFFFF), jal_("fb_dec"), NOP,
+        ori(R_A0, R_ZERO, 62), ori(R_A1, R_ZERO, 132), lw(R_A2, ST_ORBS_GOT, R_S7), *li32(R_T0, 0xFFFF),
+        jal_("fb_dec"), NOP,
         ori(R_A0, R_ZERO, 68), ori(R_A1, R_ZERO, 132), *li32(R_A2, S["t_of8"]), *li32(R_T0, 0xFFE0),
         jal_("fb_text"), NOP,
 
@@ -918,37 +1200,41 @@ def build_ray3d_v7() -> tuple[bytes, int, int, int]:
         "hd_r2",
         ori(R_A0, R_ZERO, 38), ori(R_A1, R_ZERO, 141), *li32(R_A2, S["t_tim"]), *li32(R_T0, 0x07FF),
         jal_("fb_text"), NOP,
-        ori(R_A0, R_ZERO, 50), ori(R_A1, R_ZERO, 141), lw(R_A2, ST_ELAPSED_S, R_S7), NOP,
-        *li32(R_T0, 0xFFFF), jal_("fb_dec"), NOP,
+        ori(R_A0, R_ZERO, 50), ori(R_A1, R_ZERO, 141), lw(R_A2, ST_ELAPSED_S, R_S7), *li32(R_T0, 0xFFFF),
+        jal_("fb_dec"), NOP,
         ori(R_A0, R_ZERO, 80), ori(R_A1, R_ZERO, 141), *li32(R_A2, S["t_fps"]), *li32(R_T0, 0x07E0),
         jal_("fb_text"), NOP,
-        ori(R_A0, R_ZERO, 92), ori(R_A1, R_ZERO, 141), lw(R_A2, ST_FPS, R_S7), NOP,
-        *li32(R_T0, 0x07E0), jal_("fb_dec"), NOP,
+        ori(R_A0, R_ZERO, 92), ori(R_A1, R_ZERO, 141), lw(R_A2, ST_FPS, R_S7), *li32(R_T0, 0x07E0),
+        jal_("fb_dec"), NOP,
 
-        # Row 3: DBL/SYN/D2 + hint
+        # Row 3: DBL/SYN  B:XXX (saved best time!)
         lw(R_T1, ST_MODE, R_S7), NOP, sll(R_T1, R_T1, 2), *li32(R_T2, S["mode_lbls"]), addu(R_T2, R_T2, R_T1),
-        lw(R_A2, 0, R_T2), NOP,
-        ori(R_A0, R_ZERO, 38), ori(R_A1, R_ZERO, 150), *li32(R_T0, 0x9E79), jal_("fb_text"), NOP,
+        lw(R_A2, 0, R_T2), ori(R_A0, R_ZERO, 38), ori(R_A1, R_ZERO, 150), *li32(R_T0, 0x9E79), jal_("fb_text"), NOP,
+        ori(R_A0, R_ZERO, 62), ori(R_A1, R_ZERO, 150), *li32(R_A2, S["t_best"]), *li32(R_T0, 0xFFE0), jal_("fb_text"), NOP,
+        ori(R_A0, R_ZERO, 92), ori(R_A1, R_ZERO, 150), lw(R_A2, ST_BEST_S, R_S7), *li32(R_T0, 0xFFFF), jal_("fb_dec"), NOP,
         lw(R_RA, 4, R_SP), addiu(R_SP, R_SP, 8), jr_ra(), NOP,
 
-        # Crisp YOU WIN! overlay card
+        # Crisp YOU WIN! overlay card with SAVED! / NEW BEST! / NO SAVE status
         "render_win",
         addiu(R_SP, R_SP, -8), sw(R_RA, 4, R_SP),
-        lw(R_S5, ST_CUR_FB, R_S7), NOP,
-        ori(R_S0, R_ZERO, 34),
-        "wn_y", ori(R_T0, R_ZERO, 94), beq(R_S0, R_T0, "wn_txt"), NOP,
-        sll(R_T1, R_S0, 8), addu(R_T1, R_S5, R_T1), addiu(R_T1, R_T1, 28),  # x=14..114
+        lw(R_S5, ST_CUR_FB, R_S7), ori(R_S0, R_ZERO, 28),
+        "wn_y", ori(R_T0, R_ZERO, 100), beq(R_S0, R_T0, "wn_txt"), NOP,
+        sll(R_T1, R_S0, 8), addu(R_T1, R_S5, R_T1), addiu(R_T1, R_T1, 28),
         *li32(R_T2, 0x0320), ori(R_T3, R_ZERO, 100),
         "wn_x", sh(R_T2, 0, R_T1), addiu(R_T1, R_T1, 2), addiu(R_T3, R_T3, -1), bne(R_T3, R_ZERO, "wn_x"), NOP,
         addiu(R_S0, R_S0, 1), j_("wn_y"), NOP,
         "wn_txt",
-        ori(R_A0, R_ZERO, 40), ori(R_A1, R_ZERO, 42), *li32(R_A2, S["t_win"]), *li32(R_T0, 0x07E0),
+        ori(R_A0, R_ZERO, 40), ori(R_A1, R_ZERO, 36), *li32(R_A2, S["t_win"]), *li32(R_T0, 0x07E0),
         jal_("fb_text"), NOP,
-        ori(R_A0, R_ZERO, 32), ori(R_A1, R_ZERO, 58), *li32(R_A2, S["t_wtm"]), *li32(R_T0, 0xFFFF),
+        ori(R_A0, R_ZERO, 32), ori(R_A1, R_ZERO, 50), *li32(R_A2, S["t_wtm"]), *li32(R_T0, 0xFFFF),
         jal_("fb_text"), NOP,
-        ori(R_A0, R_ZERO, 66), ori(R_A1, R_ZERO, 58), lw(R_A2, ST_ELAPSED_S, R_S7), NOP,
-        *li32(R_T0, 0xFFE0), jal_("fb_dec"), NOP,
-        ori(R_A0, R_ZERO, 34), ori(R_A1, R_ZERO, 76), *li32(R_A2, S["t_wok"]), *li32(R_T0, 0x07FF),
+        ori(R_A0, R_ZERO, 66), ori(R_A1, R_ZERO, 50), lw(R_A2, ST_ELAPSED_S, R_S7), *li32(R_T0, 0xFFE0),
+        jal_("fb_dec"), NOP,
+        lw(R_T1, ST_SAVE_ST, R_S7), NOP, sll(R_T1, R_T1, 2),
+        *li32(R_T2, S["sav_lbls"]), addu(R_T2, R_T2, R_T1), lw(R_A2, 0, R_T2),
+        *li32(R_T3, S["sav_cols"]), addu(R_T3, R_T3, R_T1), lw(R_T0, 0, R_T3),
+        ori(R_A0, R_ZERO, 36), ori(R_A1, R_ZERO, 66), jal_("fb_text"), NOP,
+        ori(R_A0, R_ZERO, 34), ori(R_A1, R_ZERO, 82), *li32(R_A2, S["t_wok"]), *li32(R_T0, 0x07FF),
         jal_("fb_text"), NOP,
         lw(R_RA, 4, R_SP), addiu(R_SP, R_SP, 8), jr_ra(), NOP,
 
@@ -976,15 +1262,15 @@ def build_ray3d_v7() -> tuple[bytes, int, int, int]:
         *li32(R_T0, 0x00000060), sw(R_T0, 0x7c, R_S6),
         sw(R_ZERO, 0x0c, R_S6), sw(R_ZERO, 0x84, R_S6),
         ori(R_T0, R_ZERO, 1), sw(R_T0, 0x00, R_S6),
+        # Wait only in SYN mode; always keep OvlLayer0 fast @ div=2
         lw(R_T0, ST_MODE, R_S7), NOP, bne(R_T0, R_ZERO, "pf_sync"), NOP,
-        lw(R_T1, ST_CUR_FB, R_S7), NOP,
-        *li32(R_T2, FB0_ADDR ^ FB1_ADDR), xor_(R_T1, R_T1, R_T2),
+        lw(R_T1, ST_CUR_FB, R_S7), *li32(R_T2, FB0_ADDR ^ FB1_ADDR), xor_(R_T1, R_T1, R_T2),
         sw(R_T1, ST_CUR_FB, R_S7), j_("pf_dn"), NOP,
         "pf_sync", jal_("wait_dma"), NOP,
         "pf_dn", lw(R_RA, 4, R_SP), addiu(R_SP, R_SP, 8), jr_ra(), NOP,
 
         "fb_text",
-        addiu(R_SP, R_SP, -8), sw(R_RA, 4, R_SP), lw(R_S5, ST_CUR_FB, R_S7), NOP,
+        addiu(R_SP, R_SP, -8), sw(R_RA, 4, R_SP), lw(R_S5, ST_CUR_FB, R_S7),
         "ft_lp", lbu(R_T1, 0, R_A2), NOP, ori(R_T2, R_ZERO, 0xFF), beq(R_T1, R_T2, "ft_dn"), NOP,
         sll(R_T2, R_T1, 2), addu(R_T2, R_T2, R_T1), *li32(R_T3, S["font_data"]), addu(R_T3, R_T3, R_T2),
         ori(R_T4, R_ZERO, 0),
@@ -1006,7 +1292,7 @@ def build_ray3d_v7() -> tuple[bytes, int, int, int]:
         "fd_s", sltu(R_T4, R_A2, R_T2), bne(R_T4, R_ZERO, "fd_sd"), NOP,
         subu(R_A2, R_A2, R_T2), addiu(R_T3, R_T3, 1), j_("fd_s"), NOP,
         "fd_sd", bne(R_T3, R_ZERO, "fd_em"), NOP, bne(R_T6, R_ZERO, "fd_em"), NOP,
-        ori(R_T4, R_ZERO, 1), beq(R_T2, R_T4, "fd_em"), NOP, j_("fd_nx"), NOP,
+        ori(R_T4, R_ZERO, 1), bne(R_T2, R_T4, "fd_nx"), NOP,
         "fd_em", ori(R_T6, R_ZERO, 1), addiu(R_T3, R_T3, ord('0')),
         *li32(R_T4, S["ascii_lut"]), addu(R_T4, R_T4, R_T3), lbu(R_T3, 0, R_T4), NOP,
         sb(R_T3, 0, R_T8), addiu(R_T8, R_T8, 1),
@@ -1046,6 +1332,10 @@ def build_ray3d_v7() -> tuple[bytes, int, int, int]:
         if (w >> 26) == 0 and (w & 0x3F) == 0x1B:
             raise AssertionError(f"Forbidden divu at {i:#x}")
 
+    save_io_blob = build_save_io(S, SAVE_IO_BASE)
+    assert SAVE_IO_OFF + len(save_io_blob) <= CODE_FILE_OFF, f"save_io too large: {len(save_io_blob)}B"
+    assert check_load_use_hazards(save_io_blob) == 0, "Hazard in save_io_blob!"
+
     code_words = len(code_blob) // 4
     tramp_ops = [
         *li32(R_T0, LOAD_ADDR + CODE_FILE_OFF),
@@ -1058,11 +1348,12 @@ def build_ray3d_v7() -> tuple[bytes, int, int, int]:
         *li32(R_T0, SRAM_CODE_BASE), 0x00000008 | (R_T0 << 21), NOP,
     ]
     tramp_blob = assemble(tramp_ops, base=LOAD_ADDR)
-    assert len(tramp_blob) <= CODE_FILE_OFF
+    assert len(tramp_blob) <= SAVE_IO_OFF
     assert check_load_use_hazards(tramp_blob) == 0
 
     img = bytearray(DATA_FILE_OFF + len(data_blob))
     img[0:len(tramp_blob)] = tramp_blob
+    img[SAVE_IO_OFF:SAVE_IO_OFF + len(save_io_blob)] = save_io_blob
     img[CODE_FILE_OFF:CODE_FILE_OFF + len(code_blob)] = code_blob
     img[DATA_FILE_OFF:DATA_FILE_OFF + len(data_blob)] = data_blob
     return bytes(img), len(tramp_blob), len(code_blob), zlib.crc32(img) & 0xFFFFFFFF

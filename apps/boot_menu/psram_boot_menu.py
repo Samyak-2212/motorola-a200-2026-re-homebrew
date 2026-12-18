@@ -429,7 +429,18 @@ def build_psram_boot_menu(base: int = CODE_BASE) -> bytes:
         "d1_dc", *li32(R_T0, C_ACCENT), j_("d1_dgo"), NOP,
         "d1_dy", *li32(R_T0, C_YELLOW),
         "d1_dgo",
-        ori(R_A0, R_ZERO, 24), addiu(R_A1, R_S5, 4), addu(R_A2, R_S0, R_ZERO),
+        # Friendly display name override: SNAKE.BIN -> NEON SNAKE
+        addu(R_A2, R_S0, R_ZERO),
+        *la(R_T2, "snk_fat"), ori(R_T3, R_ZERO, 11), addu(R_T4, R_S0, R_ZERO),
+        "d1_snk_c",
+        beq(R_T3, R_ZERO, "d1_snk_hit"), NOP,
+        lbu(R_T5, 0, R_T4), lbu(R_T6, 0, R_T2), NOP,
+        bne(R_T5, R_T6, "d1_snk_go"), NOP,
+        addiu(R_T4, R_T4, 1), addiu(R_T2, R_T2, 1), j_("d1_snk_c"), addiu(R_T3, R_T3, -1),
+        "d1_snk_hit",
+        *la(R_A2, "snk_dsp"),
+        "d1_snk_go",
+        ori(R_A0, R_ZERO, 24), addiu(R_A1, R_S5, 4),
         ori(R_A3, R_ZERO, 11), addu(R_T1, R_S2, R_ZERO),
         jal_("draw_ascii"), NOP,
 
@@ -565,7 +576,7 @@ def build_psram_boot_menu(base: int = CODE_BASE) -> bytes:
         lw(R_S2, 0, R_SP), lw(R_S0, 4, R_SP), lw(R_RA, 8, R_SP), addiu(R_SP, R_SP, 12), jr_ra(), NOP,
 
         "load_chain_and_run",
-        addiu(R_SP, R_SP, -8), sw(R_RA, 4, R_SP),
+        addiu(R_SP, R_SP, -12), sw(R_RA, 8, R_SP), sw(R_S7, 4, R_SP),
         *li32(R_S1, 0xa1a17000),
         addu(R_S2, R_A0, R_ZERO), addu(R_S5, R_A1, R_ZERO),
         *li32(R_T0, 4097), sltu(R_T1, R_S5, R_T0), beq(R_T1, R_ZERO, "use_psram"), NOP,
@@ -590,7 +601,16 @@ def build_psram_boot_menu(base: int = CODE_BASE) -> bytes:
         "sec_dn", addu(R_A0, R_S2, R_ZERO), jal_("fat_next"), NOP, addu(R_S2, R_V0, R_ZERO), j_("cl_lp"), NOP,
         "cl_jmp",
         jal_("restore_gouda"), NOP,
-        0x00000008 | (R_S6 << 21), NOP,
+        0x00000009 | (R_S6 << 21) | (R_RA << 11), NOP,   # jalr $s6 (call app, returns here!)
+        jal_("restore_gouda"), NOP,
+        # Restore menu state, keypad scan & ignore still-held exit button
+        *li32(R_S7, NAV_ST),
+        *li32(R_T0, 0xa1a05000),
+        sw(R_ZERO, 0x10, R_T0), ori(R_T1, R_ZERO, 1), sw(R_T1, 0x18, R_T0),
+        *li32(R_T1, 0xffff0001), sw(R_T1, 0x0c, R_T0),
+        ori(R_A0, R_ZERO, 250), jal_("delay_ms"), NOP,
+        ori(R_T0, R_ZERO, 0xFF), sw(R_T0, 0x10, R_S7),
+        lw(R_S7, 4, R_SP), lw(R_RA, 8, R_SP), addiu(R_SP, R_SP, 12), jr_ra(), NOP,
 
         "cl2l",
         lw(R_T1, 0x2c, R_S7), lw(R_V0, 0x34, R_S7), NOP, addiu(R_T0, R_A0, -2),
@@ -776,6 +796,8 @@ def build_psram_boot_menu(base: int = CODE_BASE) -> bytes:
         "r0_txt",    *emit_bytes(encode_text_indices("PHONE OS")),
         "r1_txt",    *emit_bytes(encode_text_indices("P1:SAVES/")),
         "r2_txt",    *emit_bytes(encode_text_indices("P2:APPS/")),
+        "snk_fat",   *emit_bytes(b"SNAKE   BIN"),
+        "snk_dsp",   *emit_bytes(b"NEON SNAKE "),
         "emp_txt",   *emit_bytes(encode_text_indices("(EMPTY DIR)")),
     ]
     return assemble(ops, base=base)
