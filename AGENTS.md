@@ -8,6 +8,7 @@ Repository guidance for working with the **Motorola Moto A200 2026** (SC6533G / 
 - `dump_firmware.py`: Python SPI NOR flash dumper using Coolsand `HOST_USB` (`0x1E04:0900`).
 - `moto_a200_2026_flash_4mb.bin`: 4 MB (`4,194,304` bytes) SPI NOR flash dump (`0x88000000`–`0x883FFFFF`, **gitignored / private**).
 - `docs/ram_execution_and_lcd.md`: **Read first for RAM-only execution work.** Documents `HOST_USB` `0xAD` wire protocol, `GC9109`/`PMU`/`V_MMC`/`SDMMC`/`IFC DMA`/`PSRAM`/`SYS_IRQ`/`WD_Ctrl`/keypad register notes, verified runs, and root causes of earlier bugs.
+- `agent_sdk/`: Portable Agent SDK (`moto_sdk.py`, `device_spec.json`, `README.md`) to inspect specs, detect USB/SD modes, check readiness (`doctor`), guide driver setup, and run read-only `HOST_USB` checks from any Windows PC.
 - `apps/`: Verified RAM-only **Universal PSRAM Boot Menu v5** (`apps/boot_menu/psram_boot_menu.py`, `7 ms` HW `OvlLayer0` DMA blit), standalone SD bootloader (`apps/boot_menu/sd_boot_snake.py`), app exporter (`apps/boot_menu/export_app.py`), **`NEON MAZE` 3D Raycaster** (`apps/games/ray3d/ray3d.py`, `111 FPS` engine), **Neon Snake** (`apps/games/neon_snake/`), **`PSDIAG` 60 KB self-check** (`apps/tools/psram_diag/psram_diag.py`), and dual-partition SD tools & exports (`apps/sd_card/`).
 - `debug/`: Verified hardware probes (`probe_sdmmc.py`, `probe_sd_mbr.py`, `probe_sd_fat32.py`, `probe_psram_ro.py`, `probe_psram_heap.py`, `probe_gouda_speed.py`), shared helpers (`bisect_hw.py`, `dis16.py`), and **failure log** (`debug/README.md`).
 - `tests/`: Offline firmware & Ghidra verification helpers (`verify_boot_unpack.c`, `build_src_recon.py`).
@@ -34,6 +35,23 @@ Repository guidance for working with the **Motorola Moto A200 2026** (SC6533G / 
 - **COM Port Mode:** `USB\VID_1782&PID_3D00` (`MI_00` `SPRD AT`, `MI_01` `SPRD DIAG`, Unisoc `sprdvcom.inf` v`4.20.42.134`).
   - Note: `MI_00` (`SPRD AT`) opens in Windows, but writes (`AT\r`) time out / fail with Win32 error `31` (`ERROR_GEN_FAILURE`) or `121` (`ERROR_SEM_TIMEOUT`) on retail firmware.
 - **Mass Storage Mode:** `USB\VID_1E04&PID_0920\USB_CONTROLLER_1.0` (exposes 32 KB internal UDISK `Memory Card` and inserted microSD card).
+
+### Driver Installation (Windows, Requires Admin / UAC Elevation)
+
+- **Download / BootROM (`1E04:0900`) — Zadig (`akeo.ie.Zadig` v2.9.788):**
+  - Neither `SPD_Driver_R4.20.4201.zip` (`rdavcom.inf`) nor `rda-driver-v1.2-signed.zip` / `RDA_Driver_v1.2.zip` includes `VID_1E04&PID_0900`.
+  1. Enter Download Mode (**turn off phone → plug in charger/USB → let option screen turn on → press `0` until `Open USB Download`**).
+  2. Open **Zadig** as Administrator (or approve the UAC prompt).
+  3. Enable **Options → List All Devices** if `Coolsand` is not shown.
+  4. Select **`Coolsand`** (confirm USB ID `1E04 0900`).
+  5. Select **`WinUSB`** (recommended for Python `pyusb` / `libusb-package`) or **`libusb-win32`** (for CSDTK / Cooltools / CoolWatcher) and click **Install Driver**.
+- **COM Port Mode (`1782:3D00`) — `pnputil`:**
+  - Package: `SPD_Driver_R4.20.4201.zip` (`Win10\Drivers\sprdvcom.inf`, Unisoc v`4.20.42.134`).
+  - Run in an **Administrator PowerShell**:
+    ```powershell
+    pnputil /add-driver "<path-to-extracted>\Win10\Drivers\*.inf" /subdirs /install
+    ```
+- **Mass Storage Mode (`1E04:0920`):** Uses built-in Windows `USBSTOR` driver (no manual install needed).
 
 ## Hardware Safety Rules
 

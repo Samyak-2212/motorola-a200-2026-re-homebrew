@@ -1,0 +1,173 @@
+{
+  "device": {
+    "name": "Motorola Moto A200 2026",
+    "soc": "SC6533G / RDA8809 (Coolsand MIPS32 + MIPS16e)",
+    "flash_chip": {
+      "model": "Winbond W25Q32",
+      "jedec_id": "EF 40 16",
+      "size_bytes": 4194304,
+      "sector_size": 4096,
+      "page_size": 256,
+      "spi_flash_base": "0xA1A25000",
+      "spi_config_offset": "0x14",
+      "spi_config_value": "0x00000211",
+      "factory_sr1": "0x14",
+      "factory_sr2": "0x42",
+      "unlock_sr1": "0x00",
+      "unlock_sr2": "0x02",
+      "cmd_exit_cont_read": "0xFF",
+      "cmd_wren": "0x06",
+      "cmd_wrsr": "0x01",
+      "cmd_rdsr1": "0x05",
+      "cmd_rdsr2": "0x35",
+      "cmd_sector_erase_4k": "0x20",
+      "cmd_page_prog_quad": "0x32",
+      "cmd_enter_xip": "0xA3",
+      "status_bits": {
+        "busy": "0x01",
+        "tx_fifo_empty_is_1": "0x02",
+        "rx_fifo_empty_is_1": "0x08"
+      }
+    },
+    "lcd": {
+      "controller": "GC9109",
+      "id_3line_0x04": "0x009109FF",
+      "width": 128,
+      "height": 160,
+      "format": "RGB565",
+      "gouda_base": "0xA1A21000",
+      "reset_gpio_bit": "0x04",
+      "cold_boot_gouda_0x7c": "0x00000060",
+      "cold_boot_gouda_0x80": "0x00030311",
+      "cold_boot_gouda_0x90_sw_spi": "0x00040501",
+      "stock_os_gouda_0x90": "0x00040201",
+      "host_usb_dma_gouda_0x90": "0x00040101",
+      "cold_boot_note": "OvlLayer0 DMA (+0x00=1) stalls (+0x04=1) on cold battery boot; use direct SW-SPI (+0x8C) for cold-boot apps/menus."
+    }
+  },
+  "usb_modes": [
+    {
+      "name": "HOST_USB (Download / BootROM)",
+      "vid": "0x1E04",
+      "pid": "0x0900",
+      "driver": "WinUSB (via Zadig)",
+      "ep_out": "0x01",
+      "ep_in": "0x81",
+      "protocol": "Coolsand 0xAD framing (len=len(body)+1, crc=(~xor(body))&0xFF); 0x03 read (<=256B), 0x83 write (<=128B), 0x84 exec",
+      "trigger": "Power off -> plug in USB -> option screen appears -> press 0 until 'Open USB Download' (~1s capture window; poll every 20ms)"
+    },
+    {
+      "name": "COM Port Mode (SPRD AT / DIAG)",
+      "vid": "0x1782",
+      "pid": "0x3D00",
+      "driver": "Unisoc sprdvcom.inf v4.20.42.134",
+      "notes": "MI_00 AT writes time out on retail firmware."
+    },
+    {
+      "name": "Mass Storage Mode (SD + UDISK)",
+      "vid": "0x1E04",
+      "pid": "0x0920",
+      "driver": "Windows built-in USB Mass Storage",
+      "notes": "Exposes 32 KB internal UDISK plus dual-partition microSD (P1: MOTO_SAVES, P2: MOTO_APPS)."
+    }
+  ],
+  "memory_map": {
+    "spi_nor_flash_xip": "0x88000000..0x883FFFFF",
+    "nv_imei_contacts_do_not_touch": "0x88361000..0x883FFFFF",
+    "internal_sram_safe": "0xA1C00800..0xA1C01FFF",
+    "bootrom_ctx": "0x81C000A0",
+    "retail_psram_do_not_write": "0xA2000900..0xA2369820",
+    "free_psram_heap": "0xA2500000..0xA27FFFFF",
+    "boot_menu_code": "0xA2500000",
+    "boot_menu_pmu_entry": "0xA2502000",
+    "boot_menu_buffers_fb": "0xA2510000..0xA251FFFF",
+    "sd_app_psram_base": "0xA2520000",
+    "sd_app_sram_base": "0xA1C00800"
+  },
+  "dual_boot": {
+    "trigger_key": "5 (KP_DATA_L & 0x02000000)",
+    "hook_addr": "0x880003E4",
+    "hook_orig_word": "0x0E001230",
+    "hook_patched_word": "0x0E0002D0",
+    "stage1_base": "0x88000B40",
+    "stage1_gap_end": "0x880010FF",
+    "stage2_flash_addr": "0x882FF000",
+    "stage2_load_addr": "0xA2500000",
+    "stage2_entry_addr": "0xA2502000",
+    "os_entry": "0x880048C0",
+    "soft_reset": "SYS_CTRL +0x00=0x00A50001, +0x04=0x80000000",
+    "restore_cmd": "uv run --with pyusb --with libusb-package python apps/boot_menu/flash_dualboot.py --restore-stock"
+  },
+  "cold_boot_bringup": {
+    "sys_irq_mask_clear": "0xA1A0100C = 0xFFFFFFFF",
+    "wd_ctrl_stop": "0xA1A02008 = 0x10 (write-only strobe; reads back 0x8)",
+    "sys_ctrl_fun_880184b4": [
+      ["0xA1A00000", "0x00A50001"],
+      ["0xA1A0009C", "old | 0x00010001"],
+      ["0xA1A00014", "0x00420000"],
+      ["0xA1A0002C", "0x00200860"],
+      ["0xA1A00038", "0x00000000"],
+      ["0xA1A00040", "0x00002000"],
+      ["0xA1A00028", "0x00000060"],
+      ["0xA1A00020", "0x00000060"],
+      ["0xA1A00000", "0x00A50000"]
+    ],
+    "cfg_regs": {
+      "base": "0xA1A24000",
+      "+0x04": "0x10090911",
+      "+0x08": "0xFCFDF5FE",
+      "+0x0C": "0x00600109",
+      "+0x10": "0x0001E000",
+      "+0x14": "0x00010000",
+      "+0x24": "0x00000008"
+    },
+    "pwl": {
+      "base": "0xA1A06000",
+      "+0x08": "0x001100FF",
+      "+0x0C": "0x001100FF",
+      "warning": "Do NOT write +0x14 (read-only mirror of PMU[0x20])."
+    },
+    "ispi": {
+      "base": "0xA1A13000",
+      "+0x0C": "0x00070007",
+      "+0x00": "0x2019D821",
+      "+0x1C": "0x00000000",
+      "warning": "Do NOT use 0x10040007 on cold boot; it returns bogus PMU reads (e.g. 0x03=0x8001)."
+    },
+    "pmu": {
+      "0x01": "0x0355",
+      "0x02": "0x8EF0",
+      "0x03": "0xA729",
+      "0x04": "0x8894",
+      "0x14": "0x0CC0",
+      "0x18": "0x0524",
+      "0x1A": "0x8C8A"
+    }
+  },
+  "keypad_matrix": {
+    "KP_DATA_L": {
+      "addr": "0xA1A05000",
+      "LSK": "0x00000001", "CALL": "0x00000002", "RSK": "0x00000004", "RIGHT": "0x00000008",
+      "STAR": "0x00000100", "0": "0x00000200", "HASH": "0x00000400", "LEFT": "0x00000800",
+      "7": "0x00010000", "8": "0x00020000", "9": "0x00040000", "DOWN": "0x00080000",
+      "4": "0x01000000", "5": "0x02000000", "6": "0x04000000", "OK": "0x08000000"
+    },
+    "KP_DATA_H": {
+      "addr": "0xA1A05004",
+      "1": "0x00000001", "2": "0x00000002", "3": "0x00000004", "UP": "0x00000008"
+    },
+    "KP_STATUS": {
+      "addr": "0xA1A05008",
+      "END_POWER": "0x80000000"
+    }
+  },
+  "safety_rules": [
+    "Never probe unmapped memory (e.g. 0xE0000000) over HOST_USB.",
+    "Never write to retail PSRAM 0xA2000900..0xA2369820 from BootROM.",
+    "Never write/erase NV, IMEI, or contacts (0x88361000..0x883FFFFF).",
+    "Never commit moto_a200_2026_flash_4mb.bin or .sha256.",
+    "Always re-lock W25Q32 to SR1=0x14, SR2=0x42 (QE=1, CMP=1) in try/finally.",
+    "Always power V_MMC (PMU[0x03] clear bit 6) before SDMMC commands and release IFC DMA with control=0x02.",
+    "Always run Python via uv (never bare pip install)."
+  ]
+}

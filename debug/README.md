@@ -20,6 +20,12 @@ Hardware probes and low-level helpers used to bring up **PMU (`V_MMC`)**, **`SDM
 | `probe_psram_heap.py` | Free PSRAM heap (`0xA2500000..0xA27FFFFF`, `3.0 MB`) R/W + direct MIPS32 execute probe. **Verified live:** all offsets `ok=True`, `0xA2500000` returned `0xCAFEBEEF`. |
 | `probe_gouda_speed.py` | Standalone `GOUDA` SPI clock divider (`div=10, 5, 3, 2, 1`) and `OvlLayer0` hardware DMA blit benchmark (`1,860 B`, `0` hazards; dry-run verified; live numbers confirmed via `RAY3D` v1–v6). |
 | `probe_key_lsk.py` | Read-only keypad matrix (`0xa1a05000`/`0x04`/`0x08`) bitmask capture probe over `HOST_USB`. **Verified live:** mapped all **21 physical keys** (`LSK=0x0001`, `CALL=0x0002`, `RSK=0x0004`, `END/POWER=KP_STATUS&0x80000000`, D-pad, `0`–`9`, `*`, `#`; see [docs/ram_execution_and_lcd.md](../docs/ram_execution_and_lcd.md)). |
+| `probe_flash_id.py` | Read-only SPI NOR flash JEDEC probe (`0xA236D938/3C/40`). **Verified live:** Winbond `W25Q32` (`EF 40 16`, `4 MB`, `SR1=0x14, SR2=0x42`). |
+| `probe_kp_bl.py` | Read-only / RAM keypad backlight probe (companion to `apps/tools/kpbl_test/kpbl_test.py`). |
+| `probe_os_state.py` | Read-only snapshot of live booted Stock OS `SYS_CTRL`, `CFG_REGS`, `GPIO`, `PWL`, `ISPI`, `GOUDA`, and `PMU[0x00..0x36]` over `HOST_USB`. **Verified live:** revealed `ISPI +0x0C=0x00070007`, `GOUDA +0x90=0x00040201`, and `PMU[0x01/0x02/0x14/0x18]`. |
+| `coldboot_xray.py` | One-shot cold-boot register capture (`0x88302000`, untouched reset state). |
+| `coldboot_trace_menu.py` / `v2` / `v3` / `v4` | Progressive cold-boot Stage-2 tracers (`0x88302100..0x88302400`) that isolated `ISPI +0x0C=0x00070007`, `FUN_880184b4` `SYS_CTRL`, `CFG_REGS`, retail `PWL 0x001100FF`, full 7-reg `PMU` diff, and the cold-boot `OvlLayer0` DMA stall (`pf_timeout=1`). |
+| `test_stage1_flash.py` / `test_stage2_flash.py` | Live `HOST_USB` execution tests for flashed Stage-1 (`0x88000B40`) and Stage-2 (`0x882FF020`). |
 
 ### Quick Offline Verification
 ```powershell

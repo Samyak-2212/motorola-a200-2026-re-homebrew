@@ -116,15 +116,6 @@ ICONS = {
 ICON_BLOB = b"".join(ICONS[i] for i in range(4))
 
 
-def _emit_gouda_push(reg_val):
-    """Inline GOUDA SPI busy-wait + write using R_T8 as scratch, R_S6 = 0xa1a21000."""
-    return [
-        lw(R_T8, 0x04, R_S6), NOP,
-        andi(R_T8, R_T8, 0x10),
-        bne(R_T8, R_ZERO, f"__g_{id(reg_val)}"),  # placeholder not used; we inline with labels below
-    ]
-
-
 def build_psram_boot_menu(base: int = CODE_BASE) -> bytes:
     init_blob = bytearray()
     for op, val in LCD_INIT_TABLES["gc9109"]["seq"]:
@@ -157,15 +148,14 @@ def build_psram_boot_menu(base: int = CODE_BASE) -> bytes:
         # Stop WDT
         *li32(R_T0, 0xa1a02008), ori(R_T1, R_ZERO, 0x10), sw(R_T1, 0, R_T0),
 
-        # Init SDMMC & read MBR (P1_LBA, P2_LBA)
-        jal_("sd_init_mbr"), NOP,
-
-        # Reset & init GC9109 LCD
+        # Reset & init GC9109 LCD FIRST (so cold boot shows UI immediately even before SDMMC!)
         *li32(R_S0, 0xa1a03000), ori(R_S1, R_ZERO, 0x04),
+        sw(R_S1, 0x04, R_S0),  # GPIO_OEN_SET_OUT: ensure GPIO_2 (LCD reset) is output on cold boot!
         sw(R_S1, 0x14, R_S0), ori(R_A0, R_ZERO, 5), jal_("delay_ms"), NOP,
         sw(R_S1, 0x10, R_S0), ori(R_A0, R_ZERO, 20), jal_("delay_ms"), NOP,
         *li32(R_S6, 0xa1a21000), *li32(R_T0, 0x00040501), sw(R_T0, 0x90, R_S6),
         *li32(R_T0, 0x00000060), sw(R_T0, 0x7c, R_S6),
+        *li32(R_T0, 0x00030311), sw(R_T0, 0x80, R_S6),
         sw(R_ZERO, 0x84, R_S6),
         sw(R_ZERO, 0x1c, R_S6), sw(R_ZERO, 0x40, R_S6),
         sw(R_ZERO, 0x54, R_S6), sw(R_ZERO, 0x68, R_S6),
@@ -179,6 +169,15 @@ def build_psram_boot_menu(base: int = CODE_BASE) -> bytes:
         "icm", jal_("lcd_cmd"), NOP, j_("ilp"), NOP,
         "idt", jal_("lcd_dat"), NOP, j_("ilp"), NOP,
         "idn",
+
+        # Zero stale partition LBAs & MBR signature before SD init
+        sw(R_ZERO, 0x24, R_S7),  # P1_LBA = 0
+        sw(R_ZERO, 0x28, R_S7),  # P2_LBA = 0
+        *li32(R_T0, BUF_ADDR),
+        sh(R_ZERO, 0x1FE, R_T0),  # clear stale MBR sig (0xAA55)
+
+        # Init SDMMC & read MBR (P1_LBA, P2_LBA) after LCD init
+        jal_("sd_init_mbr"), NOP,
 
         # Enable keypad matrix scanning
         *li32(R_T0, 0xa1a05000),
@@ -196,11 +195,9 @@ def build_psram_boot_menu(base: int = CODE_BASE) -> bytes:
         *li32(R_T0, C_HDR), jal_("fill_rect"), NOP,
         ori(R_A0, R_ZERO, 0), ori(R_A1, R_ZERO, 19), ori(R_A2, R_ZERO, 128), ori(R_A3, R_ZERO, 2),
         *li32(R_T0, C_ACCENT), jal_("fill_rect"), NOP,
-        # Header title + badge
-        *la(R_A2, "hdr_txt"), ori(R_A0, R_ZERO, 6), ori(R_A1, R_ZERO, 6),
+        # Header title (centered, no version badge)
+        *la(R_A2, "hdr_txt"), ori(R_A0, R_ZERO, 37), ori(R_A1, R_ZERO, 6),
         *li32(R_T0, C_WHITE), *li32(R_T1, C_HDR), jal_("draw_text"), NOP,
-        *la(R_A2, "bdg_txt"), ori(R_A0, R_ZERO, 102), ori(R_A1, R_ZERO, 6),
-        *li32(R_T0, C_ACCENT), *li32(R_T1, C_HDR), jal_("draw_text"), NOP,
 
         # Main deep-slate canvas (y=21..141)
         ori(R_A0, R_ZERO, 0), ori(R_A1, R_ZERO, 21), ori(R_A2, R_ZERO, 128), ori(R_A3, R_ZERO, 121),
@@ -340,11 +337,14 @@ def build_psram_boot_menu(base: int = CODE_BASE) -> bytes:
         j_("redraw"), NOP,
 
         "boot_os",
-        jal_("restore_gouda"), NOP,
-        *li32(R_T0, 0xa1a01000),
-        lw(R_T1, 0x14, R_S7), NOP, sw(R_T1, 0x08, R_T0),
-        lw(R_T1, 0x18, R_S7), NOP, sw(R_T1, 0x14, R_T0),
-        *li32(R_T0, PHONE_OS_ENTRY), 0x00000008 | (R_T0 << 21), NOP,
+        # Wait ~300 ms so user releases [5], then trigger real SoC soft-reset
+        # (hal_sys_irq_tim.c:1096: SYS_CTRL unlock + 0xA1A00004 = 0x80000000)
+        # so Stock OS boots from 100% clean hardware reset state!
+        ori(R_A0, R_ZERO, 300), jal_("delay_ms"), NOP,
+        *li32(R_T0, 0xa1a00000),
+        *li32(R_T1, 0x00A50001), sw(R_T1, 0x00, R_T0),
+        *li32(R_T1, 0x80000000), sw(R_T1, 0x04, R_T0),
+        "bo_wait", j_("bo_wait"), NOP,
 
         "exit_brom",
         jal_("restore_gouda"), NOP,
@@ -654,14 +654,25 @@ def build_psram_boot_menu(base: int = CODE_BASE) -> bytes:
         "cd", jr_ra(), NOP,
 
         "delay_ms",
-        *li32(R_T2, 0xa1a02014), lw(R_T3, 0, R_T2), NOP, sll(R_T4, R_A0, 4),
-        "dl_lp", lw(R_T0, 0, R_T2), NOP, subu(R_T0, R_T0, R_T3), sltu(R_T0, R_T0, R_T4),
-        bne(R_T0, R_ZERO, "dl_lp"), NOP, jr_ra(), NOP,
+        *li32(R_T2, 0xa1a02014), lw(R_T3, 0, R_T2),
+        *li32(R_T5, 0x00100000),  # iteration cap (prevents hang if OSTimer stops)
+        sll(R_T4, R_A0, 4),
+        "dl_lp",
+        lw(R_T0, 0, R_T2),
+        addiu(R_T5, R_T5, -1),
+        subu(R_T0, R_T0, R_T3),
+        sltu(R_T0, R_T0, R_T4),
+        beq(R_T0, R_ZERO, "dl_dn"), NOP,
+        bne(R_T5, R_ZERO, "dl_lp"), NOP,
+        "dl_dn", jr_ra(), NOP,
 
         "lcd_cmd", *li32(R_T9, 0x00020000), j_("ls"), or_(R_T9, R_T9, R_A0),
         "lcd_dat", *li32(R_T9, 0x00030000), or_(R_T9, R_T9, R_A0),
-        "ls", lw(R_T8, 0x04, R_S6), NOP, andi(R_T8, R_T8, 0x10),
-        bne(R_T8, R_ZERO, "ls"), NOP, jr_ra(), sw(R_T9, 0x8c, R_S6),
+        "ls", *li32(R_T7, 0x00020000),
+        "ls_lp", lw(R_T8, 0x04, R_S6), NOP, andi(R_T8, R_T8, 0x10),
+        beq(R_T8, R_ZERO, "ls_go"), NOP,
+        addiu(R_T7, R_T7, -1), bne(R_T7, R_ZERO, "ls_lp"), NOP,
+        "ls_go", jr_ra(), sw(R_T9, 0x8c, R_S6),
 
         "set_win",
         addiu(R_SP, R_SP, -8), sw(R_RA, 4, R_SP), sw(R_A0, 0, R_SP),
@@ -688,30 +699,36 @@ def build_psram_boot_menu(base: int = CODE_BASE) -> bytes:
         jr_ra(), NOP,
 
         "present_fb",
+        # Direct SW-SPI blit (128x160 RGB565 BE) — proven reliable on cold battery boot
+        # (avoids OvlLayer0 DMA pf_timeout=1 stall observed in traces v1/v2/v3!).
         addiu(R_SP, R_SP, -8), sw(R_RA, 4, R_SP),
         *li32(R_S6, 0xa1a21000),
-        *li32(R_T3, 0x00100000),
-        "pf_w0", lw(R_T2, 0x04, R_S6), NOP, andi(R_T2, R_T2, 0x11),
-        beq(R_T2, R_ZERO, "pf_go"), NOP, addiu(R_T3, R_T3, -1), bne(R_T3, R_ZERO, "pf_w0"), NOP,
-        "pf_go",
-        *li32(R_T0, 0x00040101), sw(R_T0, 0x90, R_S6),  # div=2 (50 MHz GC9109!)
+        *li32(R_T0, 0x00040501), sw(R_T0, 0x90, R_S6),
         ori(R_A0, R_ZERO, 0), ori(R_A1, R_ZERO, 0), ori(R_A2, R_ZERO, 127), ori(R_A3, R_ZERO, 159),
         jal_("set_win"), NOP,
-        sw(R_ZERO, 0x1c, R_S6), sw(R_ZERO, 0x54, R_S6), sw(R_ZERO, 0x68, R_S6),
-        *li32(R_T0, 0x80000200), sw(R_T0, 0x40, R_S6),  # enable | stride=128 px | fmt=0 RGB565 LE
-        sw(R_ZERO, 0x44, R_S6),
-        *li32(R_T0, (159 << 16) | 127), sw(R_T0, 0x48, R_S6),
-        *li32(R_T0, 0x0FF00000), sw(R_T0, 0x4c, R_S6),
-        *li32(R_T0, FB_ADDR), sw(R_T0, 0x50, R_S6),
-        sw(R_ZERO, 0x10, R_S6),
-        *li32(R_T0, (159 << 16) | 127), sw(R_T0, 0x14, R_S6),
-        *li32(R_T0, 0x00000060), sw(R_T0, 0x7c, R_S6),
-        sw(R_ZERO, 0x0c, R_S6), sw(R_ZERO, 0x84, R_S6),
-        ori(R_T0, R_ZERO, 1), sw(R_T0, 0x00, R_S6),
-        *li32(R_T3, 0x00400000),
-        "pf_w1", lw(R_T2, 0x04, R_S6), NOP, andi(R_T2, R_T2, 0x11),
-        beq(R_T2, R_ZERO, "pf_dn"), NOP, addiu(R_T3, R_T3, -1), bne(R_T3, R_ZERO, "pf_w1"), NOP,
-        "pf_dn",
+        *li32(R_T0, FB_ADDR),
+        *li32(R_T1, 128 * 160),
+        "pf_sw",
+        lbu(R_T2, 1, R_T0),  # RGB565 high byte (LE halfword -> BE wire order)
+        lbu(R_T3, 0, R_T0),  # RGB565 low byte
+        NOP,
+        *li32(R_T7, 0x00020000),
+        "pf_sh",
+        lw(R_T8, 0x04, R_S6), NOP, andi(R_T8, R_T8, 0x10),
+        beq(R_T8, R_ZERO, "pf_sh_ok"), NOP,
+        addiu(R_T7, R_T7, -1), bne(R_T7, R_ZERO, "pf_sh"), NOP,
+        "pf_sh_ok",
+        *li32(R_T9, 0x00030000), or_(R_T9, R_T9, R_T2), sw(R_T9, 0x8c, R_S6),
+        *li32(R_T7, 0x00020000),
+        "pf_sl",
+        lw(R_T8, 0x04, R_S6), NOP, andi(R_T8, R_T8, 0x10),
+        beq(R_T8, R_ZERO, "pf_sl_ok"), NOP,
+        addiu(R_T7, R_T7, -1), bne(R_T7, R_ZERO, "pf_sl"), NOP,
+        "pf_sl_ok",
+        *li32(R_T9, 0x00030000), or_(R_T9, R_T9, R_T3), sw(R_T9, 0x8c, R_S6),
+        addiu(R_T0, R_T0, 2),
+        addiu(R_T1, R_T1, -1),
+        bne(R_T1, R_ZERO, "pf_sw"), NOP,
         lw(R_RA, 4, R_SP), addiu(R_SP, R_SP, 8), jr_ra(), NOP,
 
         # Framebuffer fill_rect(a0=x, a1=y, a2=w, a3=h, t0=color565) — zero SPI polling!
@@ -791,7 +808,6 @@ def build_psram_boot_menu(base: int = CODE_BASE) -> bytes:
         "icon_data", *emit_bytes(ICON_BLOB),
         "ascii_lut", *emit_bytes(ascii_lut),
         "hdr_txt",   *emit_bytes(encode_text_indices("MOTO A200")),
-        "bdg_txt",   *emit_bytes(encode_text_indices("V5")),
         "ftr_txt",   *emit_bytes(encode_text_indices("2/8 OK 4 *+#")),
         "r0_txt",    *emit_bytes(encode_text_indices("PHONE OS")),
         "r1_txt",    *emit_bytes(encode_text_indices("P1:SAVES/")),
